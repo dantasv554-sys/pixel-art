@@ -1,0 +1,658 @@
+"""Fluxos do PIXEL ART que não são "ler uma imagem": montagem até o fim, projeto em arquivo,
+limites de tamanho, memória, troca de imagem com desfazer, janelas, acessibilidade e o ajudante offline.
+
+Usa só os exemplos do próprio app e imagens geradas aqui mesmo (nada de fora).
+O ajudante offline é testado num site de mentira que roda aqui mesmo (127.0.0.1), com falhas de propósito.
+
+    python fluxos.py
+
+Precisa de: pip install -r tests/requisitos.txt   e   python -m playwright install chromium
+Outro navegador: PIXELART_BROWSER=firefox (ou webkit), depois de instalar ele no playwright.
+"""
+import base64, collections, contextlib, functools, http.server, importlib.util, json, os, pathlib, re, shutil, struct, sys, tempfile, threading, time, zlib
+from playwright.sync_api import sync_playwright
+import navegador
+
+AQUI = pathlib.Path(__file__).resolve().parent
+PASTA_APP = navegador.app_de_teste()  # cópia carimbada, igual à publicada
+APP = (PASTA_APP / 'index.html').as_uri()
+TMP = pathlib.Path(tempfile.mkdtemp(prefix='pixelart-'))
+resultados = []
+
+
+def png(w, h, cor):
+    """PNG simples, sem depender de biblioteca de imagem: cor(x, y) -> (r, g, b)"""
+    linhas = b''.join(b'\x00' + bytes(v for x in range(w) for v in cor(x, y)) for y in range(h))
+    pedaco = lambda t, d: struct.pack('>I', len(d)) + t + d + struct.pack('>I', zlib.crc32(t + d))
+    return (b'\x89PNG\r\n\x1a\n' + pedaco(b'IHDR', struct.pack('>IIBBBBB', w, h, 8, 2, 0, 0, 0))
+            + pedaco(b'IDAT', zlib.compress(linhas)) + pedaco(b'IEND', b''))
+
+
+def arquivo(nome, dados):
+    p = TMP / nome; p.write_bytes(dados); return str(p)
+
+
+def confere(nome, ok, detalhe=''):
+    resultados.append(ok)
+    print(f'  {"ok    " if ok else "FALHOU"} {nome}' + (f'  ({detalhe})' if detalhe else ''))
+
+
+def nova_pagina(nav, **kw):
+    ctx = nav.new_context(accept_downloads=True, **kw)
+    ctx.add_init_script(VIGIA_CSP)
+    pg = ctx.new_page(); erros = []
+    pg.on('pageerror', lambda e: erros.append(str(e)[:200]))
+    pg.goto(APP); pg.wait_for_timeout(300)
+    pg.evaluate("store('molde-craft','quad'); applyCraft('quad'); $('craftPick').hidden=true")
+    return ctx, pg, erros
+
+
+def tela(pg, nome):
+    if pg.evaluate('scr()') != nome:
+        pg.click(f'.stepsnav button[data-go={nome}]'); pg.wait_for_timeout(300)
+
+
+def abrir_imagem(pg, caminho):
+    tela(pg, 'escolher'); pg.evaluate("$('pickErr').textContent=''")
+    with pg.expect_file_chooser() as fc: pg.click('#openBtn')
+    fc.value.set_files(caminho)
+    navegador.esperar(pg, "scr()==='ajustar' || $('pickErr').textContent", timeout=60000)
+
+
+def abrir_projeto(pg, caminho):
+    tela(pg, 'escolher')
+    with pg.expect_file_chooser() as fc: pg.click('#projOpenBtn')
+    fc.value.set_files(caminho); pg.wait_for_timeout(2000)
+
+
+@contextlib.contextmanager
+def secao(nome):
+    """Um problema inesperado numa parte vira uma falha anotada, e as outras partes continuam rodando."""
+    print(nome)
+    try:
+        yield
+    except Exception as e:
+        confere(f'a parte "{nome}" rodou até o fim', False, (str(e).strip().splitlines() or [''])[0][:200])
+
+
+# anota toda vez que a política de segurança (CSP) barrar alguma coisa
+VIGIA_CSP = "window.__csp=[]; document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + (e.blockedURI || '')))"
+
+
+CONTRASTE = """(sel, fundoSel) => { const rgb = c => c.match(/[\\d.]+/g).slice(0, 3).map(Number);
+    const L = ([r, g, b]) => { const f = v => { v /= 255; return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4; }; return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
+    const a = L(rgb(getComputedStyle(document.querySelector(sel)).color)), b = L(rgb(getComputedStyle(document.querySelector(fundoSel)).backgroundColor));
+    return Math.round((Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) * 100) / 100; }"""
+
+
+NOME_X_TEXTO = """(()=>{ const out=[]; const palavras=t=>(t.toLowerCase().match(/[\\p{L}\\p{N}]+/gu)||[]);
+  document.querySelectorAll('button,summary,[role=button],a,[role=progressbar]').forEach(b=>{ if(!b.offsetParent) return; const al=b.getAttribute('aria-label'); if(!al) return;
+    const c=b.cloneNode(true); c.querySelectorAll('[aria-hidden=true]').forEach(e=>e.remove());
+    const w=[]; const tw=document.createTreeWalker(c,NodeFilter.SHOW_TEXT); while(tw.nextNode()) w.push(...palavras(tw.currentNode.textContent));
+    const n=palavras(al); let i=0; for(const x of n){ if(x===w[i]) i++; } if(w.length && i<w.length) out.push((b.id||b.className)+': ['+al+'] x ['+w.join(' ')+']'); });
+  return out; })()"""
+
+
+def focado(pg):
+    return pg.evaluate("(()=>{ const a=document.activeElement; return a ? (a.id || a.dataset.a || a.tagName) : null; })()")
+
+
+def tab_preso(pg, janela, vezes=6):
+    ok = True
+    for _ in range(vezes):
+        pg.keyboard.press('Tab'); ok &= pg.evaluate(f"$('{janela}').contains(document.activeElement)")
+    return ok
+
+
+ABERTO = "typeof S==='object' && !!document.getElementById('file') && !!document.getElementById('cv')"
+
+
+class SiteDeTeste(http.server.SimpleHTTPRequestHandler):
+    """Publica o app em /pixelart/ (como em seu-usuario.github.io/pixelart/) e um vizinho em /vizinho.
+    modo: 'normal', 'erro' (responde 500 em tudo) ou 'fora' (fecha a conexão sem responder = sem internet)."""
+    modo = 'normal'
+    icone_novo = False  # o servidor passa a mandar outro ícone (pra ver se o guardado é atualizado)
+    contagem = collections.Counter()  # quantas vezes cada endereço chegou no servidor
+
+    def date_time_string(self, timestamp=None):
+        if self.path.endswith('favicon-32.png'):  # o ícone vem "de dois dias atrás": a cópia guardada já está velha
+            timestamp = time.time() - 2 * 86400
+        return super().date_time_string(timestamp)
+
+    def log_message(self, *a): pass
+
+    def end_headers(self):
+        self.send_header('Cache-Control', 'no-store'); super().end_headers()
+
+    def do_GET(self):
+        SiteDeTeste.contagem[self.path] += 1
+        if self.path.startswith('/vizinho'):
+            corpo = b'<!doctype html><meta charset="utf-8"><title>vizinho</title><p>outro app do mesmo site'
+            self.send_response(200); self.send_header('Content-Type', 'text/html; charset=utf-8')
+            self.send_header('Content-Length', str(len(corpo))); self.end_headers(); self.wfile.write(corpo); return
+        if not self.path.startswith('/pixelart/'):
+            return self.send_error(404)
+        if SiteDeTeste.icone_novo and self.path.endswith('/icons/favicon-32.png'):
+            corpo = b'ICONE-NOVO'
+            self.send_response(200); self.send_header('Content-Type', 'image/png')
+            self.send_header('Content-Length', str(len(corpo))); self.end_headers(); self.wfile.write(corpo); return
+        if SiteDeTeste.modo == 'fora':
+            self.close_connection = True; return
+        if SiteDeTeste.modo == 'erro':
+            return self.send_error(500, 'servidor com problema')
+        self.path = self.path[len('/pixelart'):]
+        return super().do_GET()
+
+
+def estado(pg):
+    return pg.evaluate("({C:S.C, R:S.R, grade:S.cells.flat().join(','), cores:S.colors.map(c=>hex(c.rgb)+'|'+(c.custom||'')).join(';'), etapa:S.step, tela:scr()})")
+
+
+def main():
+    with sync_playwright() as pw:
+        nav = navegador.abrir(pw)
+        print(f'(navegador: {navegador.NAVEGADOR})')
+        ctx, pg, erros = nova_pagina(nav)
+
+        with secao('Montagem até o fim'):
+            pg.locator('.excard').nth(0).click(); navegador.esperar(pg, "scr()==='ajustar'")
+            pg.click('#goMontar'); pg.wait_for_timeout(700)
+            confere('o card de parabéns escondido fica fora do Tab', pg.evaluate("$('done').inert === true"))
+            pg.evaluate('S.step=S.order.length-1; renderAll()'); pg.click('#next'); pg.wait_for_timeout(1200)
+            card = pg.evaluate("$('done').classList.contains('show')")
+            confere('com o card aberto, o resto da página fica isolado (nem Tab, nem leitor de tela, nem clique)',
+                    pg.evaluate("document.querySelector('main').inert && $('mbar').inert && !$('done').inert"))
+            barra = pg.evaluate("parseFloat($('barFill').style.width)")
+            confere('o card de parabéns aparece quando a última cor aparece', card)
+            confere('a barra ainda não diz 100% antes de "Terminei"', barra < 100, f'{barra}%')
+            foco = pg.evaluate("document.activeElement && document.activeElement.id")
+            modal = pg.evaluate("$('done').getAttribute('aria-modal')") == 'true'
+            confere('o card é uma janela: o foco vai pra ele e o Tab não sai dele', modal and foco == 'doneClose' and tab_preso(pg, 'done'), f'foco em {foco}')
+            aria = pg.evaluate("[$('barWrap').getAttribute('role'), $('barWrap').getAttribute('aria-valuenow'), $('mProg').getAttribute('role')]")
+            confere('as barras de progresso são anunciadas como barra, com o mesmo número', aria[0] == 'progressbar' == aria[2] and float(aria[1]) == barra, str(aria))
+            pg.keyboard.press('Escape'); pg.wait_for_timeout(300)
+            volta = pg.evaluate("document.activeElement && document.activeElement.id")
+            pg.evaluate('S.step=S.order.length-1; renderAll()'); pg.click('#next'); pg.wait_for_timeout(60)
+            pg.keyboard.press('Tab'); antes = focado(pg); pg.wait_for_timeout(700)  # o card põe o foco no Fechar aos 400 ms
+            confere('quem já andou com o Tab dentro do card não tem o foco puxado de volta', antes == focado(pg) == 'doneAgain', f'{antes} -> {focado(pg)}')
+            pg.keyboard.press('Escape'); pg.wait_for_timeout(300)
+            # no fim o ▶ fica desligado (não aceita foco): o foco vai pro ◀ ao lado
+            confere('fechar o card devolve o foco pros botões de etapa (não fica preso no card escondido)', volta == 'prev' and not pg.evaluate("$('done').classList.contains('show')"), f'foco em {volta}')
+            pg.evaluate('S.step=S.order.length-1; renderAll()'); pg.click('#next'); pg.wait_for_timeout(900)
+            pg.mouse.click(8, 700); pg.wait_for_timeout(500)
+            confere('um toque fora do card fecha ele (e a página volta a responder)',
+                    not pg.evaluate("$('done').classList.contains('show')") and not pg.evaluate("document.querySelector('main').inert"))
+            pg.click('button.hlp[data-h=ordem]'); pg.wait_for_timeout(150)
+            ligada = pg.evaluate("[document.querySelector('button.hlp[data-h=ordem]').getAttribute('aria-describedby'), !$('tip').hidden]")
+            pg.keyboard.press('Escape'); pg.wait_for_timeout(150)
+            solta = pg.evaluate("document.querySelector('button.hlp[data-h=ordem]').getAttribute('aria-describedby')")
+            confere('a ajuda "?" fica ligada ao botão enquanto aberta (o leitor de tela lê junto)', ligada == ['tip', True] and solta is None, f'{ligada} / {solta}')
+            titulos = pg.evaluate("[...document.querySelectorAll('h2')].map(h=>h.textContent.trim())")
+            confere('as seções têm títulos de verdade (h2) pra quem navega por título',
+                    all(any(t.startswith(x) for t in titulos) for x in ('Meus projetos', 'Ou experimente', 'Cores, na ordem')), '; '.join(titulos))
+            pg.evaluate('saveProject()'); pg.wait_for_timeout(500); tela(pg, 'escolher')
+            txt = pg.locator('.proj .pi').first.inner_text()
+            confere('a lista mostra "Última cor", não "Pronto"', txt.startswith('Última cor'), txt[:30])
+            tela(pg, 'montar'); pg.evaluate('S.step=S.order.length-1; renderAll()'); pg.click('#next'); pg.wait_for_timeout(1200)
+            pg.click('#doneFinish'); pg.wait_for_timeout(800)
+            confere('"Terminei a peça" leva a barra a 100% (e o número anunciado também)', pg.evaluate("$('barFill').style.width") == '100%' and pg.evaluate("$('barWrap').getAttribute('aria-valuenow')") == '100')
+            tela(pg, 'escolher'); txt = pg.locator('.proj .pi').first.inner_text()
+            confere('e a lista passa a dizer "✓ Pronto"', txt.startswith('✓ Pronto'), txt[:30])
+
+        with secao('Lista de cores pelo teclado'):
+            tela(pg, 'montar'); pg.evaluate("S.step=0; renderAll()")
+            estrutura = pg.evaluate("""[document.querySelectorAll('#clist button button, #clist [role=button] button').length,
+                $('clist').tagName, [...$('clist').children].every(r=>r.tagName==='LI')]""")
+            confere('nenhum botão dentro de outro: uma lista numerada de verdade (ol/li), com botões lado a lado', estrutura == [0, 'OL', True], str(estrutura))
+            pg.evaluate("S.hidden.add(S.order[1]); renderAll()")
+            olho = pg.evaluate("""[...document.querySelectorAll('#clist [data-a=eye]')].slice(0,2).map(b=>b.getAttribute('aria-pressed'))""")
+            ctr = pg.evaluate(f"({CONTRASTE})('#clist .crow:nth-child(2) .mini.off', '.card')")
+            confere('o ◉ diz ao leitor de tela se a cor está escondida, e o "escondida" tem contraste de pelo menos 3:1',
+                    olho == ['false', 'true'] and ctr >= 3, f'{olho}, contraste {ctr}:1')
+            pg.evaluate("S.hidden.clear(); renderAll()")
+            antes = pg.evaluate("S.order.slice()")
+            pg.locator('#clist .crow').nth(1).locator('[data-a=up]').focus(); pg.keyboard.press('Enter'); pg.wait_for_timeout(200)
+            depois = pg.evaluate("[S.order.slice(), S.step, document.activeElement.dataset.a, +document.activeElement.closest('.crow').dataset.ci]")
+            confere('Enter no ▲ sobe a cor (antes pulava de etapa) e o foco fica no ▲ da mesma cor',
+                    depois[0][0] == antes[1] and depois[0][1] == antes[0] and depois[1] == 0 and depois[2] == 'up' and depois[3] == antes[1], str(depois))
+            pg.keyboard.press('Space'); pg.wait_for_timeout(200)
+            confere('Espaço também funciona e o foco continua no lugar', pg.evaluate("S.order[0]") == antes[1] and focado(pg) == 'up')
+            pg.locator('#clist .crow').nth(0).locator('[data-a=ren]').focus(); pg.keyboard.press('Enter'); pg.wait_for_timeout(150)
+            pg.keyboard.press('Control+A'); pg.keyboard.type('Meu azul'); pg.keyboard.press('Enter'); pg.wait_for_timeout(200)
+            confere('renomear pelo teclado: ✎, digitar, Enter (e o foco volta pro ✎)',
+                    pg.evaluate("S.colors[S.order[0]].custom") == 'Meu azul' and focado(pg) == 'ren')
+            pg.evaluate("S.step=S.order.length-1; renderAll()")
+            pg.locator('#clist .crow').last.locator('.cmain').focus(); pg.keyboard.press('Enter'); pg.wait_for_timeout(900)
+            confere('Enter na última cor da lista mostra o card de parabéns, igual ao clique', pg.evaluate("$('done').classList.contains('show')"))
+            pg.keyboard.press('Escape'); pg.wait_for_timeout(300)
+            confere('e ao fechar o foco volta pra linha de onde veio', focado(pg) == 'go')
+
+        with secao('Gráfico pelo teclado'):
+            pg.evaluate("S.step=0; S.kc=null; renderAll()")
+            confere('o gráfico tem uma descrição pra leitor de tela', pg.evaluate("$('cv').getAttribute('aria-label')").startswith('Gráfico de'))
+            pg.focus('#cv'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('ArrowDown'); pg.wait_for_timeout(100)
+            info = pg.evaluate("[$('info').textContent, $('cvLive').textContent, S.step]")
+            confere('as setas andam pelos quadradinhos e dizem onde estão (sem trocar a etapa)',
+                    info[0].startswith('Linha 2, coluna 2:') and info[1] == info[0] and info[2] == 0, str(info))
+            pg.keyboard.press('End'); fim = pg.evaluate("$('info').textContent")
+            confere('End vai pro fim da linha', fim.startswith(f"Linha 2, coluna {pg.evaluate('S.C')}:"), fim[:30])
+            pg.keyboard.press('Home'); pg.keyboard.press('c'); pg.wait_for_timeout(100)
+            confere('C marca o quadradinho na contagem', pg.evaluate("S.count && S.count.length") == 1)
+            pg.evaluate("S.count=null; updateRulerUI(); draw()")
+            pg.focus('#zoom')
+            for _ in range(8):
+                if pg.evaluate("document.activeElement===$('cv')"): break
+                pg.keyboard.press('Tab')
+            dica = pg.evaluate("$('info').textContent")
+            confere('chegando pelo Tab, a dica das teclas aparece na tela (não só pro leitor de tela)', dica.startswith('⌨️') and 'R mede' in dica, dica[:40])
+            n0 = pg.evaluate("S.rulers.length")
+            pg.keyboard.press('Home'); pg.keyboard.press('r'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('r')
+            regua = pg.evaluate("[S.rulers.length, $('info').textContent]")
+            confere('R no começo e R no fim fazem uma régua pelo teclado', regua[0] == n0 + 1 and 'régua' in regua[1], regua[1][:60])
+            iguais = pg.evaluate("""(()=>{ S.count=[[1,1],[2,2]]; S.kc=[1,3]; const cv=$('cv'), x=cv.getContext('2d');
+                draw(); const A=x.getImageData(0,0,cv.width,cv.height).data; drawLight(); drawLight(); const B=x.getImageData(0,0,cv.width,cv.height).data;
+                let d=0; for(let i=0;i<A.length;i++) if(A[i]!==B[i]) d++; return [d, S._baseOk]; })()""")
+            confere('redesenhar só a camada de cima (régua, contagem, cursor) dá exatamente o mesmo desenho', iguais == [0, True], str(iguais))
+            pg.keyboard.press('Escape'); pg.wait_for_timeout(100)
+            confere('Esc apaga as medidas', pg.evaluate("!S.rulers.length && !S.count"))
+            # corrigir um quadradinho no Editar, só com o teclado
+            tela(pg, 'ajustar'); pg.click('#editBtn'); pg.wait_for_timeout(200)
+            alvo = pg.evaluate("(()=>{ const v=S.cells[1][0]; const k=S.order.find(i=>i!==v); S.edit.color=k; return k; })()")
+            pg.focus('#cv'); pg.keyboard.press('Home'); pg.keyboard.press('Enter'); pg.wait_for_timeout(150)
+            confere('Enter pinta o quadradinho quando o Editar está ligado', pg.evaluate("S.cells[1][0]") == alvo)
+            pg.click('#edUndo'); pg.click('#edClose'); pg.wait_for_timeout(200)
+            # passo a passo por trechos: Enter num trecho da cor atual pula pra ele
+            tela(pg, 'montar')
+            t = pg.evaluate("""(()=>{ $('runMode').checked=true; S.step=1; S.seg=0; renderAll(); const RN=runsOf(S.order[0]);
+                const i=RN.idx.findIndex(v=>v>0); if(i<0) return null; S.kc=[Math.floor(i/S.C), i%S.C]; return RN.idx[i]; })()""")
+            pg.focus('#cv'); pg.keyboard.press('Enter'); pg.wait_for_timeout(150)
+            confere('Enter num trecho da cor atual pula pra ele (como o clique)', t is not None and pg.evaluate("S.seg") == t, f'trecho {t}')
+            pg.evaluate("$('runMode').checked=false; S.step=0; renderAll()")
+
+        with secao('Gráfico em texto'):
+            pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
+            with pg.expect_download() as dl: pg.click('#expRows')
+            texto = pathlib.Path(dl.value.path()).read_text(encoding='utf-8-sig')
+            C, R = pg.evaluate("[S.C, S.R]")
+            linhas = [l for l in texto.splitlines() if l.startswith('Linha ')]
+            def soma(l):
+                corpo = l.split(': ', 1)[1]
+                return C if corpo == 'vazia' else sum(int(p.split(' ', 1)[0]) for p in corpo.split(', '))
+            confere('uma linha de texto pra cada linha do gráfico, e cada uma soma a largura inteira',
+                    len(linhas) == R and all(soma(l) == C for l in linhas), f'{len(linhas)} linhas, gráfico {C}×{R}')
+            confere('com as cores na ordem de montagem no começo', pg.evaluate("cname(S.colors[S.order[0]])") in texto.split('Linha 1:')[0])
+
+        with secao('Rótulos e nomes'):
+            tela(pg, 'ajustar'); pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
+            sem_nome = pg.evaluate("""[...document.querySelectorAll('input:not([type=file]),select')].filter(e=>e.offsetParent && !(e.labels&&e.labels.length) && !e.getAttribute('aria-label') && !e.getAttribute('aria-labelledby')).map(e=>e.id)""")
+            invalido = pg.evaluate("""[...document.querySelectorAll('label')].filter(l=>[...l.querySelectorAll('button,input,select,textarea,meter,output,progress')].some(x=>x!==l.control)).map(l=>l.textContent.trim().slice(0,20))""")
+            confere('todo campo tem nome, e nenhum rótulo tem outro controle dentro (o "?" ficou fora)', not sem_nome and not invalido, f'{sem_nome} {invalido}')
+            pg.click('label[for=mode]'); pg.wait_for_timeout(100)
+            ajuda = pg.evaluate("!$('tip').hidden")
+            confere('clicar no texto "Tipo" vai pro controle, não abre a ajuda', focado(pg) == 'mode' and not ajuda)
+            antes = pg.evaluate("$('cmp').checked"); pg.click('label[for=cmp]'); pg.wait_for_timeout(100)
+            confere('clicar no texto da caixa de marcar marca ela', pg.evaluate("$('cmp').checked") != antes)
+            pg.evaluate("$('cmp').checked=false; $('cmp').dispatchEvent(new Event('change'))")
+            diferentes = []
+            for t in ('escolher', 'ajustar', 'montar'):
+                tela(pg, t); pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)"); diferentes += pg.evaluate(NOME_X_TEXTO)
+            confere('o nome lido é o texto que está na tela (quem usa comando de voz consegue acionar)', not diferentes, str(diferentes[:3]))
+            confere('o título "PIXEL ART" é texto de verdade', pg.evaluate("document.querySelector('h1').textContent.trim()") == 'PIXEL ART' and not pg.evaluate("document.querySelector('h1').getAttribute('aria-label')"))
+            nomes = pg.evaluate("[$('barWrap').getAttribute('aria-label'), $('mProg').getAttribute('aria-label'), $('pTitle').tagName]")
+            confere('as duas barras de progresso têm nomes diferentes; a janela Endireitar tem título de verdade', nomes[0] != nomes[1] and nomes[2] == 'H2', str(nomes))
+            alvo = pg.evaluate("""(()=>{ tela=null; const b=[...document.querySelectorAll('.hlp')].find(e=>e.offsetParent); b.scrollIntoView({block:'center'}); const r=b.getBoundingClientRect(), cx=r.x+r.width/2, cy=r.y+r.height/2;
+                return [Math.round(r.width), [[-11.5,0],[11.5,0],[0,-11.5],[0,11.5]].every(([dx,dy])=>{ const e=document.elementFromPoint(cx+dx,cy+dy); return e===b; })]; })()""")
+            confere('o "?" tem área de toque de 24×24 (o desenho continua do mesmo tamanho)', alvo[1], str(alvo))
+            pend = pg.evaluate(f"(()=>{{ const d=document.createElement('div'), f=document.createElement('div'); d.style.color=css('--pending-dot'); f.style.background=css('--pending'); f.appendChild(d); document.body.appendChild(f); f.id='tpend'; d.id='tdot'; const r=({CONTRASTE})('#tdot','#tpend'); f.remove(); return r; }})()")
+            confere('o ponto de "ainda falta" tem contraste de pelo menos 3:1 com o fundo do quadradinho', pend >= 3, f'{pend}:1')
+            tela(pg, 'montar'); pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
+            pg.click('#seeRows'); pg.wait_for_timeout(150)
+            vis = pg.evaluate("[!$('rowsView').hidden, $('seeRows').getAttribute('aria-expanded'), $('rowsView').querySelectorAll('li').length, S.R+S.order.length]")
+            confere('o gráfico em texto também abre na própria tela, uma linha por item', vis[0] and vis[1] == 'true' and vis[2] == vis[3], str(vis))
+            pg.focus('#cv'); pg.keyboard.press('ArrowDown'); pg.keyboard.press('ArrowDown'); pg.wait_for_timeout(100)
+            marcada = pg.evaluate("(()=>{ const li=$('rowsView').querySelector('li.aqui'); return [li ? li.textContent : null, S.kc[0]+1, li && li.getAttribute('aria-current')]; })()")
+            confere('a linha de texto onde está o cursor do teclado fica destacada', marcada[0] is not None and marcada[0].startswith(f'Linha {marcada[1]}:') and marcada[2] == 'true', str(marcada)[:80])
+            pg.click('#seeRows')
+
+        with secao('Voltar do navegador e título da aba'):
+            tela(pg, 'escolher'); pg.locator('.excard').nth(0).click(); navegador.esperar(pg, "scr()==='ajustar'")
+            t_aj = pg.title(); pg.click('#goMontar'); pg.wait_for_timeout(400)
+            t_mo = pg.title(); aviso = pg.evaluate("$('scrLive').textContent")
+            pg.evaluate("history.back()"); pg.wait_for_timeout(400)
+            v1 = pg.evaluate("scr()")
+            confere('o Voltar do navegador volta de Montar pra Ajustar (antes saía do app)', v1 == 'ajustar', v1)
+            confere('o título da aba diz a tela, e a troca é anunciada pro leitor de tela',
+                    t_aj.startswith('Ajustar') and t_mo.startswith('Montar') and aviso == 'Tela 3 de 3: Montar', f'{t_aj} / {t_mo} / {aviso}')
+            pg.evaluate("askNewImage()"); pg.wait_for_timeout(200); pg.evaluate("history.back()"); pg.wait_for_timeout(400)
+            confere('com uma janela aberta, o Voltar fecha a janela e fica na mesma tela', pg.evaluate("$('newPick').hidden") and pg.evaluate("scr()") == 'ajustar')
+            pg.click('#goMontar'); pg.wait_for_timeout(300); pg.click('#backAjustar'); pg.wait_for_timeout(400)
+            pg.evaluate("history.back()"); pg.wait_for_timeout(400)
+            confere('voltar pelos botões do app mantém o histórico em ordem (o Voltar seguinte vai pra Escolher)', pg.evaluate("scr()") == 'escolher' and pg.title() == 'PIXEL ART')
+
+        with secao('Fechar a aba e ordem guardada'):
+            pg.locator('.excard').nth(0).click(); navegador.esperar(pg, "scr()==='ajustar'"); pg.click('#goMontar'); pg.wait_for_timeout(1200)
+            sinc = pg.evaluate("""(()=>{ let n=0; const orig=IDBObjectStore.prototype.put; IDBObjectStore.prototype.put=function(...a){ n++; return orig.apply(this,a); };
+                S.step=2; renderAll(); queueSave();
+                Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true}); document.dispatchEvent(new Event('visibilitychange'));
+                const dentro=n; IDBObjectStore.prototype.put=orig; return dentro; })()""")
+            confere('a gravação de emergência começa dentro do próprio evento (sem ler o banco nem refazer a imagem antes)', sinc == 1, f'gravações começadas no evento: {sinc}')
+            pg.wait_for_timeout(300)  # menos que os 0,7 s do salvamento automático
+            salvo = pg.evaluate("(async()=>{ await saving; return (await DB.get(S.projId)).step; })()")
+            pg.evaluate("delete document.visibilityState")
+            confere('se a aba some antes do salvamento automático, o que faltava é salvo na hora', salvo == 2, f'etapa salva: {salvo}')
+            pergunta = pg.evaluate("""(()=>{ const r=[]; for(const quebrado of [false,true]){ DB.broken=quebrado; const e=new Event('beforeunload',{cancelable:true}); dispatchEvent(e); r.push(e.defaultPrevented); } DB.broken=false; return r; })()""")
+            confere('só pergunta "tem certeza?" ao fechar quando salvar neste aparelho não funciona', pergunta == [False, True], str(pergunta))
+            pg.evaluate("store('pa-sort', JSON.stringify({by:'qtd', dir:'abc'}))"); pg.reload(); pg.wait_for_timeout(500)
+            confere('ordenação guardada estragada não bagunça a ordem (volta pro sentido normal)', pg.evaluate("S.sortDir") == 1 and pg.evaluate("$('sortBy').value") == 'qtd')
+            confere('o aviso de "não conseguiu começar" some quando o app começa', pg.evaluate("!document.getElementById('semApp')"))
+            pg.evaluate("store('molde-craft','quad'); applyCraft('quad'); $('craftPick').hidden=true")
+            pg.locator('.excard').nth(0).click(); navegador.esperar(pg, "scr()==='ajustar'")  # (o recarregamento esvaziou a tela)
+
+        with secao('Botão direito'):
+            tela(pg, 'montar'); pg.evaluate("S.rulers=[{a:[0,0],b:[0,3]}]; draw(); updateRulerUI()")
+            pg.click('#stepLabel', button='right'); pg.wait_for_timeout(100)
+            fora = pg.evaluate("S.rulers.length")
+            pg.click('#cv', button='right', position={'x': 5, 'y': 5}); pg.wait_for_timeout(100)
+            confere('botão direito fora do gráfico não apaga a régua (e o menu normal do navegador aparece)', fora == 1 and pg.evaluate("S.rulers.length") == 0)
+
+        with secao('Janelas'):
+            tela(pg, 'escolher'); pg.focus('#craftBtn'); pg.keyboard.press('Enter'); pg.wait_for_timeout(200)
+            aberta = pg.evaluate("[!$('craftPick').hidden, document.querySelector('main').inert, $('craftPick').contains(document.activeElement)]")
+            confere('"O que você vai montar" isola a página e põe o foco dentro', aberta == [True, True, True], str(aberta))
+            confere('o Tab dá a volta dentro dela', tab_preso(pg, 'craftPick'))
+            pg.keyboard.press('Escape'); pg.wait_for_timeout(200)
+            confere('Esc fecha e o foco volta pro botão que abriu', pg.evaluate("$('craftPick').hidden") and focado(pg) == 'craftBtn' and not pg.evaluate("document.querySelector('main').inert"))
+            pg.keyboard.press('Enter'); pg.wait_for_timeout(200)
+            pg.locator('#cpGrid button').nth(1).focus(); pg.keyboard.press('Enter'); pg.wait_for_timeout(300)
+            confere('escolher o material também devolve o foco (antes ele se perdia)', pg.evaluate("$('craftPick').hidden") and focado(pg) == 'craftBtn')
+            pg.evaluate("store('molde-craft','quad'); applyCraft('quad')")
+            pg.locator('.excard').nth(0).click(); navegador.esperar(pg, "scr()==='ajustar'")
+            pg.click('#newImgBtn'); pg.wait_for_timeout(200); pg.keyboard.press('Escape'); pg.wait_for_timeout(200)
+            confere('"Abrir outra imagem": Esc fecha e o foco volta pro botão', pg.evaluate("$('newPick').hidden") and focado(pg) == 'newImgBtn')
+            pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)"); pg.click('#perspBtn'); pg.wait_for_timeout(200)
+            pg.keyboard.press('Escape'); pg.wait_for_timeout(200)
+            confere('"Endireitar": Esc fecha e o foco volta pro botão', pg.evaluate("$('persp').hidden") and focado(pg) == 'perspBtn')
+            falsos = pg.evaluate("[...document.querySelectorAll('[role=button]')].filter(e=>e.tagName!=='BUTTON').map(e=>e.tagName+'#'+e.id)")
+            confere('nenhum "botão de mentira" sobrou (label ou div fingindo ser botão)', not falsos, str(falsos))
+            tela(pg, 'escolher'); pg.focus('#openBtn')
+            try:
+                with pg.expect_file_chooser(timeout=5000) as fc: pg.keyboard.press('Enter')
+                abriu = fc.value.element.evaluate('e => e.id') == 'file'
+            except Exception:
+                abriu = False
+            confere('"Abrir imagem" é um botão de verdade e abre o seletor com Enter', abriu and pg.evaluate("$('openBtn').tagName") == 'BUTTON')
+
+        with secao('Projeto em arquivo'):
+            tela(pg, 'montar')
+            pg.evaluate("S.colors[S.order[0]].custom='<b>Vermelho</b> & cia'; S.step=2; renderAll()")
+            nome_ok = pg.evaluate("document.querySelector('#clist .nm').childNodes[0].textContent") == '<b>Vermelho</b> & cia'
+            confere('nome de cor com < e & aparece como foi escrito', nome_ok)
+            ref = estado(pg)
+            pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
+            with pg.expect_download() as dl: pg.click('#expProj')
+            salvo = str(TMP / dl.value.suggested_filename); dl.value.save_as(salvo)
+            j = json.loads(pathlib.Path(salvo).read_text(encoding='utf-8'))
+            confere('o arquivo tem versão e a imagem original', j.get('formato') == 1 and str(j['projeto'].get('src', '')).startswith('data:image/'))
+            ctx2, pg2, erros2 = nova_pagina(nav, **navegador.celular())
+            abrir_projeto(pg2, salvo)
+            got = estado(pg2)
+            confere('abre igual em outro aparelho (grade, cores, nomes, etapa)', all(got[k] == ref[k] for k in ('C', 'R', 'grade', 'cores', 'etapa')))
+            tela(pg2, 'escolher')
+            confere('e fica guardado em Meus projetos', pg2.locator('.proj').count() == 1)
+            camera = pg2.locator('#camBtn'); visivel = camera.is_visible(); camera.focus()
+            try:
+                with pg2.expect_file_chooser(timeout=5000) as fc: pg2.keyboard.press('Enter')
+                abriu = fc.value.element.evaluate('e => e.id') == 'cam'
+            except Exception:
+                abriu = False
+            confere('"Tirar foto" chega pelo Tab e abre com Enter', visivel and abriu)
+
+        with secao('Arquivos de projeto ruins'):
+            ruim = json.loads(json.dumps(j)); ruim['projeto']['cells'] = ruim['projeto']['cells'][:5]
+            abrir_projeto(pg2, arquivo('cortado.pixelart.json', json.dumps(ruim).encode()))
+            confere('grade cortada é recusada', 'Não consegui abrir' in pg2.inner_text('#toastT'))
+            mal = json.loads(json.dumps(j)); mal['projeto']['thumb'] = '"><img src=x onerror=alert(1)>'
+            mal['projeto']['colors'][0]['custom'] = '<img src=x onerror=alert(2)>'
+            alertas = []; pg2.on('dialog', lambda d: (alertas.append(d.message), d.dismiss()))
+            abrir_projeto(pg2, arquivo('malicioso.pixelart.json', json.dumps(mal).encode())); tela(pg2, 'escolher')
+            confere('arquivo preparado pra rodar código não roda nada', not alertas and not erros2)
+            grande = TMP / 'enorme.pixelart.json'
+            with open(grande, 'wb') as f: f.write(b'{"app":"PIXEL ART"'); f.write(b' ' * (65 * 1024 * 1024)); f.write(b'}')
+            abrir_projeto(pg2, str(grande))
+            confere('arquivo de 65 MB é recusado antes de ser lido', 'grande demais' in pg2.inner_text('#toastT'))
+            sem_img = json.loads(json.dumps(j)); sem_img['projeto']['src'] = 'data:image/png;base64,' + base64.b64encode(
+                b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + struct.pack('>IIBBBBB', 20000, 20000, 8, 2, 0, 0, 0) + b'\0' * 4).decode()
+            abrir_projeto(pg2, arquivo('imagem_gigante.pixelart.json', json.dumps(sem_img).encode()))
+            confere('projeto com imagem gigante abre sem decodificar ela', pg2.evaluate('scr()') == 'montar' and pg2.evaluate('S.raw.w*S.raw.h') <= 16e6)
+
+        with secao('Imagens dentro do arquivo de projeto'):
+            bomba = 'data:image/png;base64,' + base64.b64encode(b'\x89PNG\r\n\x1a\n' + struct.pack('>I', 13) + b'IHDR' + struct.pack('>IIBBBBB', 30000, 30000, 8, 2, 0, 0, 0) + b'\0' * 4).decode()
+            m1 = json.loads(json.dumps(j)); m1['projeto']['thumb'] = bomba
+            abrir_projeto(pg2, arquivo('miniatura_bomba.pixelart.json', json.dumps(m1).encode()))
+            dims = pg2.evaluate("""(async()=>{ const p=await DB.get(S.projId); const d=await imageDims(await (await fetch(p.thumb)).blob()); return [d.w,d.h,S.C,S.R]; })()""")
+            confere('a miniatura que vem no arquivo é ignorada e refeita a partir da grade', dims[:2] == dims[2:], str(dims))
+            svg = '<svg xmlns="http://www.w3.org/2000/svg" width="20000" height="20000"><rect width="20000" height="20000" fill="red"/></svg>'
+            m2 = json.loads(json.dumps(j)); m2['projeto']['src'] = 'data:image/svg+xml;base64,' + base64.b64encode(svg.encode()).decode()
+            abrir_projeto(pg2, arquivo('com_svg.pixelart.json', json.dumps(m2).encode()))
+            r2 = pg2.evaluate("[scr(), S.raw.w, S.raw.h, S.C, S.R]")
+            confere('imagem SVG dentro do projeto não é aberta: o projeto abre com a imagem feita do gráfico',
+                    r2[0] == 'montar' and r2[1] == r2[3] * 8 and r2[2] == r2[4] * 8, str(r2))
+            m3 = json.loads(json.dumps(j)); m3['projeto']['src'] = 'data:image/png;base64,' + base64.b64encode(os.urandom(4000)).decode()
+            abrir_projeto(pg2, arquivo('cabecalho_estranho.pixelart.json', json.dumps(m3).encode()))
+            r3 = pg2.evaluate("[scr(), S.raw.w, S.C]")
+            confere('imagem com cabeçalho que não dá pra ler também não é decodificada', r3[0] == 'montar' and r3[1] == r3[2] * 8, str(r3))
+
+        with secao('Projeto com campos que não batem entre si'):
+            torto = json.loads(json.dumps(j)); P = torto['projeto']
+            usada = next(v for v in P['cells'] if v >= 0)
+            P['order'] = [v for v in P['order'] if v != usada]
+            P['autoOrder'] = [v for v in (P.get('autoOrder') or P['order']) if v != usada]
+            P['gx'] = list(range(P['C'], -1, -1))  # linhas da grade de trás pra frente
+            P.setdefault('settings', {})['convRegion'] = {'x0': -50, 'y0': -50, 'x1': 1e9, 'y1': 1e9}
+            abrir_projeto(pg2, arquivo('torto.pixelart.json', json.dumps(torto).encode()))
+            r = pg2.evaluate("""({tela: scr(), gx: S.gx, reg: S.convRegion, w: S.raw.w, h: S.raw.h,
+                faltando: [...new Set(S.cells.flat().filter(v=>v>=0))].filter(v=>!S.order.includes(v)).length})""")
+            confere('cor usada que faltava na ordem de montagem volta pra lista', r['tela'] == 'montar' and r['faltando'] == 0)
+            confere('linhas da grade fora de ordem são descartadas', r['gx'] is None)
+            confere('área de conversão maior que a imagem é cortada no tamanho dela', r['reg'] == {'x0': 0, 'y0': 0, 'x1': r['w'], 'y1': r['h']}, str(r['reg']))
+            confere('nada disso gera erro de JavaScript', not erros2, '; '.join(erros2[:2]))
+            v2 = pg2.evaluate('window.__csp')
+            confere('nem esbarra na política de segurança (no celular)', not v2, str(v2)[:200])
+            ctx2.close()
+
+        with secao('Tamanho das imagens'):
+            falso = bytes([0xFF, 0xD8, 0xFF, 0xC0, 0, 17, 8]) + (8000).to_bytes(2, 'big') + (10000).to_bytes(2, 'big') + bytes([3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1, 0xFF, 0xD9])
+            abrir_imagem(pg, arquivo('foto_80mp.jpg', falso))
+            confere('foto de 80 MP é recusada sem decodificar', pg.evaluate('scr()') == 'escolher' and 'megapixels' in pg.inner_text('#pickErr'))
+            b64 = pg.evaluate("""(async()=>{ const c=document.createElement('canvas'); c.width=6000; c.height=4000; const x=c.getContext('2d');
+                x.fillStyle='#eee'; x.fillRect(0,0,6000,4000); x.fillStyle='#c33'; x.beginPath(); x.arc(3000,2000,1500,0,7); x.fill();
+                const b=await new Promise(r=>c.toBlob(r,'image/jpeg',0.8)); const u=new Uint8Array(await b.arrayBuffer()); let s='';
+                for(let i=0;i<u.length;i+=32768) s+=String.fromCharCode(...u.subarray(i,i+32768)); return btoa(s); })()""")
+            abrir_imagem(pg, arquivo('foto_24mp.jpg', base64.b64decode(b64)))
+            grande = pg.evaluate("""(()=>{ $('mode').value='convert'; $('mode').dispatchEvent(new Event('change')); $('cvW').value=200; $('zoom').value=40; build(false); go('montar'); draw();
+                const cv=$('cv'); return [cv.width*cv.height, parseFloat(cv.style.width), S.C]; })()""")
+            confere('gráfico enorme com zoom alto: o canvas não passa de 16 MP (o Safari do iPhone deixaria em branco)', grande[0] <= 16e6 and grande[1] > 4000, str(grande))
+            pg.evaluate("$('zoom').value=20; $('cvW').value=48; $('mode').value='auto'; $('mode').dispatchEvent(new Event('change')); go('ajustar')"); pg.wait_for_timeout(500)
+            confere('foto de 24 MP chega reduzida a 16 MP', pg.evaluate('scr()') == 'ajustar' and pg.evaluate('S.raw.w*S.raw.h') <= 16e6, pg.evaluate("S.raw.w+'x'+S.raw.h"))
+            m = pg.evaluate("""(async()=>{ const b=await srcBlob(), d=await imageDims(b);
+                return {raw:[S.raw.w,S.raw.h], tela:[S.srcCanvas.width,S.srcCanvas.height], salvo:[d.w,d.h]}; })()""")
+            confere('a imagem fica guardada uma vez: a tela usa cópia de até 2 MP e o salvo sai inteiro',
+                    m['tela'][0] * m['tela'][1] <= 2e6 and m['salvo'] == m['raw'], str(m))
+            cmp = pg.evaluate("""(()=>{ const cv=$('cv'), x=cv.getContext('2d'), ler=()=>x.getImageData(0,0,cv.width,cv.height).data;
+                $('cmp').checked=true; draw(); const a=ler();
+                const guardada=S.srcCanvas; S.srcCanvas=fullCanvas(S.raw); draw(); const b=ler();
+                S.srcCanvas.width=0; S.srcCanvas=guardada; $('cmp').checked=false; draw();
+                let s=0; for(let i=0;i<a.length;i+=4) s+=Math.abs(a[i]-b[i])+Math.abs(a[i+1]-b[i+1])+Math.abs(a[i+2]-b[i+2]);
+                return {linhas: !!(S.gx&&S.gy), dif: s/(a.length/4)/3}; })()""")
+            confere('"Comparar com a original" com a cópia reduzida fica no mesmo lugar que com a inteira',
+                    cmp['linhas'] and cmp['dif'] < 4, f"diferença média {cmp['dif']:.2f}")
+            pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)"); pg.click('#perspBtn'); pg.wait_for_timeout(300)
+            pp = pg.evaluate("[PP.img.width*PP.img.height, PP.src.w, PP.src.h, S.raw.w, S.raw.h]")
+            pg.keyboard.press('Escape'); pg.wait_for_timeout(100)
+            confere('"Endireitar" mostra a cópia reduzida, marca os cantos na imagem inteira e solta a cópia ao fechar',
+                    pp[0] <= 2e6 and pp[1:3] == pp[3:5] and pg.evaluate('PP.img === null'), str(pp))
+            svg = (b'<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="8000"><rect width="10000" height="8000" fill="#eee"/>'
+                   b'<circle cx="5000" cy="4000" r="3000" fill="#36c"/></svg>')
+            abrir_imagem(pg, arquivo('desenho_enorme.svg', svg))
+            confere('SVG de 10000×8000 abre reduzido (é vetor: o tamanho declarado não custa memória)',
+                    pg.evaluate('scr()') == 'ajustar' and 0 < pg.evaluate('S.raw.w*S.raw.h') <= 16e6, pg.evaluate("S.raw.w+'x'+S.raw.h"))
+            antes = estado(pg); pg.evaluate("$('pickErr').textContent=''; fromSource({}, 10000, 8000, 'foto.heic')")
+            confere('formato sem cabeçalho conhecido (ex.: HEIC no iPhone) é recusado pela dimensão antes de desenhar',
+                    'megapixels' in pg.inner_text('#pickErr') and estado(pg) == antes)
+
+        with secao('Leitura recusada não mexe na tela'):
+            abrir_imagem(pg, arquivo('comprida.png', png(200, 1400, lambda x, y: (200, (y * 3) % 255, 80) if 20 < x < 180 and y % 40 < 35 else (255, 255, 255))))
+            pg.evaluate("$('mode').value='convert'; $('mode').dispatchEvent(new Event('change'))"); pg.wait_for_timeout(600)
+            antes = pg.evaluate("[S.C,S.R,S.conf.length,S.conf[0].length,S.gx.length,$('detected').textContent]")
+            pg.evaluate("$('cvW').value=200; $('cvW').dispatchEvent(new Event('input'))"); pg.wait_for_timeout(900)
+            depois = pg.evaluate("[S.C,S.R,S.conf.length,S.conf[0].length,S.gx.length,$('detected').textContent]")
+            confere('a leitura grande demais é recusada e o gráfico anterior fica inteiro', antes == depois and 'grande demais' in pg.inner_text('#err'))
+
+        with secao('Trocar imagem e desfazer'):
+            tela(pg, 'escolher'); pg.locator('.excard').nth(1).click(); navegador.esperar(pg, "scr()==='ajustar'")
+            confere('imagem nova volta a ser lida no automático (o "Tipo" forçado era da anterior)', pg.evaluate("$('mode').value") == 'auto' and pg.evaluate('S.kind') == 'sprite')
+            pg.click('#goMontar'); pg.wait_for_timeout(700); pg.evaluate('S.step=Math.min(2,S.order.length); renderAll(); saveProject()'); pg.wait_for_timeout(500)
+            ref = estado(pg)
+            pg.click('#newImgBtn'); pg.wait_for_timeout(200)
+            tab_ok = True
+            for _ in range(6):
+                pg.keyboard.press('Tab'); tab_ok &= pg.evaluate("$('newPick').contains(document.activeElement)")
+            confere('o Tab não sai da janela de nova imagem', tab_ok)
+            with pg.expect_file_chooser() as fc: pg.click('#npSwap')
+            fc.value.set_files(arquivo('outra.png', png(16, 16, lambda x, y: (40, 90, 220) if (x // 4 + y // 4) % 2 else (250, 200, 60))))
+            pg.wait_for_timeout(1500)
+            trocou = estado(pg)['grade'] != ref['grade']
+            pg.click('#toastB'); pg.wait_for_timeout(1500)
+            voltou = estado(pg)
+            confere('"Trocar a imagem" troca, e "Desfazer" devolve o projeto com a etapa', trocou and voltou['grade'] == ref['grade'] and voltou['etapa'] == ref['etapa'])
+
+        with secao('Forma lisa sobre fundo liso'):
+            abrir_imagem(pg, arquivo('quadro.png', png(300, 200, lambda x, y: (60, 60, 60) if 40 < x < 260 and 30 < y < 170 else (230, 230, 230))))
+            confere('um retângulo de uma cor só não some como se fosse fundo', pg.evaluate('scr()') == 'ajustar' and pg.evaluate('S.C*S.R') > 0)
+
+        with secao('Endireitar foto'):
+            pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)"); pg.click('#perspBtn'); pg.wait_for_timeout(300)
+            pg.evaluate('PP.pts=[[10,10],[100,100],[200,200],[290,190]]; drawPersp()')
+            confere('cantos em linha travam o botão "Endireitar"', pg.is_disabled('#pGo'))
+            pg.evaluate('PP.pts=[[40,30],[260,30],[260,170],[40,170]]; drawPersp()')
+            confere('cantos bons liberam', not pg.is_disabled('#pGo'))
+            pg.keyboard.press('Escape')
+            confere('Esc fecha a janela', pg.evaluate("$('persp').hidden"))
+
+        confere('nenhum erro de JavaScript na página', not erros, '; '.join(erros[:2]))
+        v1 = pg.evaluate('window.__csp')
+        confere('a política de segurança não barrou nada do app em todos esses fluxos', not v1, str(v1)[:200])
+
+        with secao('Ajudante offline (site de teste em 127.0.0.1)'):
+            site = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(SiteDeTeste, directory=str(PASTA_APP)))
+            threading.Thread(target=site.serve_forever, daemon=True).start()
+            base = f'http://127.0.0.1:{site.server_address[1]}'
+            ctx3 = nav.new_context(); ctx3.add_init_script(VIGIA_CSP); p3 = ctx3.new_page(); erros3 = []
+            p3.on('pageerror', lambda e: erros3.append(str(e)[:200]))
+            try:
+                p3.goto(base + '/vizinho')
+                if not p3.evaluate("'serviceWorker' in navigator && 'caches' in self"):
+                    print('  (pulado: este navegador não roda o ajudante offline aqui)')
+                else:
+                    # guardados que já existiam no mesmo endereço: de outro app, de outra cópia do PIXEL ART,
+                    # uma versão velha deste e o nome usado pelas versões antigas do ajudante
+                    p3.evaluate("""(async()=>{ for(const n of ['outro-app','pixelart:/outra-copia/:dev','pixelart:/pixelart/:velho','pixelart-v2']){
+                        const c=await caches.open(n); await c.put('/guardado-'+encodeURIComponent(n), new Response('oi')); } })()""")
+                    p3.goto(base + '/pixelart/')
+                    navegador.esperar(p3, '!!navigator.serviceWorker.controller', 30000)
+                    ks = p3.evaluate('caches.keys()')
+                    confere('o ajudante apaga só o guardado antigo dele; o de outro app e o de outra cópia ficam',
+                            'outro-app' in ks and 'pixelart:/outra-copia/:dev' in ks and 'pixelart:/pixelart/:dev' in ks
+                            and 'pixelart:/pixelart/:velho' not in ks and 'pixelart-v2' not in ks, str(ks))
+                    c0 = SiteDeTeste.contagem['/pixelart/manifest.json']
+                    p3.evaluate("Promise.all([fetch('/pixelart/manifest.json'), fetch('/pixelart/manifest.json')])"); p3.wait_for_timeout(400)
+                    confere('cópia guardada com menos de um dia não gasta requisição a mais', SiteDeTeste.contagem['/pixelart/manifest.json'] == c0,
+                            f"{c0} -> {SiteDeTeste.contagem['/pixelart/manifest.json']}")
+                    ler = "fetch('/pixelart/icons/favicon-32.png').then(r=>r.text()).then(t=>t.slice(0,10))"
+                    SiteDeTeste.icone_novo = True
+                    primeiro = p3.evaluate(ler); p3.wait_for_timeout(600); segundo = p3.evaluate(ler)
+                    SiteDeTeste.icone_novo = False
+                    confere('ícone trocado no servidor (cópia guardada com mais de um dia): abre o guardado na hora e na visita seguinte já vem o novo', primeiro != 'ICONE-NOVO' and segundo == 'ICONE-NOVO', f'{primeiro!r} -> {segundo!r}')
+                    p3.goto(base + '/pixelart/nao-existe.html')  # outra página do mesmo site (um 404)
+                    SiteDeTeste.modo = 'erro'; p3.goto(base + '/pixelart/')
+                    confere('servidor com erro: abre o app guardado, não a página de erro', p3.evaluate(ABERTO))
+                    guardado = p3.evaluate("caches.match('/pixelart/index.html').then(r=>r?r.text():'').then(t=>t.includes('PIXEL ART') && t.length>100000)")
+                    confere('nem a página de erro nem outra página do site tomam o lugar do app guardado', guardado)
+                    SiteDeTeste.modo = 'fora'; p3.goto(base + '/pixelart/')
+                    confere('sem internet: o app abre do aparelho', p3.evaluate(ABERTO))
+                    confere('e sem erro de JavaScript', not erros3, '; '.join(erros3[:2]))
+                    v3 = p3.evaluate('window.__csp')
+                    confere('nem esbarra na política de segurança (servidor, ajudante offline, manifesto e ícones)', not v3, str(v3)[:200])
+            finally:
+                SiteDeTeste.modo = 'normal'; ctx3.close(); site.shutdown()
+        with secao('O que vai ao ar'):
+            arquivos = sorted(str(f.relative_to(PASTA_APP)) for f in PASTA_APP.rglob('*') if f.is_file())
+            esperado = ['icons/apple-touch-icon.png', 'icons/favicon-32.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
+                        'index.html', 'manifest.json', 'screenshots/previa.png', 'sw.js']
+            confere('a publicação leva só os arquivos do app (sem testes, automação ou README)', arquivos == esperado, str(arquivos))
+            quebrado = pathlib.Path(tempfile.mkdtemp(prefix='pixelart-quebrado-'))
+            (quebrado / 'index.html').write_text((PASTA_APP / 'index.html').read_text(encoding='utf-8').replace('</script>', '/* mexido depois do carimbo */</script>', 1), encoding='utf-8')
+            ctx6 = nav.new_context(); p6 = ctx6.new_page(); p6.goto((quebrado / 'index.html').as_uri()); p6.wait_for_timeout(3200)
+            confere('se o app não consegue começar, aparece um aviso dizendo o que fazer (em vez de página parada)',
+                    p6.evaluate("getComputedStyle($$aviso=document.getElementById('semApp')).visibility") == 'visible' if False else
+                    p6.evaluate("(()=>{ const a=document.getElementById('semApp'); return !!a && getComputedStyle(a).visibility==='visible'; })()"))
+            confere('e a página parada embaixo dele some (só o aviso fica), enquanto no app que começou nada some',
+                    p6.evaluate("getComputedStyle(document.querySelector('main')).visibility") == 'hidden' and pg.evaluate("getComputedStyle(document.querySelector('main')).visibility") == 'visible')
+            ctx6.close()
+
+        with secao('Política de segurança e carimbo da publicação'):
+            ctx4, p4, erros4 = nova_pagina(nav)
+            tem = p4.evaluate("!!document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]')")
+            p4.evaluate("""document.body.insertAdjacentHTML('beforeend', '<img src=x onerror="window.__xss=1">');
+                const sc=document.createElement('script'); sc.textContent='window.__xss2=1'; document.body.appendChild(sc);""")
+            p4.wait_for_timeout(400)
+            confere('código injetado na página não roda (nem atributo onerror, nem <script> novo)',
+                    tem and p4.evaluate("[window.__xss, window.__xss2]") == [None, None] and len(p4.evaluate('window.__csp')) >= 2)
+            estilo = p4.evaluate("""(async()=>{ const d=document.createElement('div'); d.id='inj'; d.textContent='x'; d.setAttribute('style','color: rgb(255, 0, 0)');
+                document.body.appendChild(d); const st=document.createElement('style'); st.textContent='#inj{background: rgb(0, 255, 0)}'; document.head.appendChild(st);
+                await new Promise(r=>setTimeout(r,100)); const c=getComputedStyle(d); return [c.color, c.backgroundColor]; })()""")
+            confere('estilo injetado também não pega (nem atributo style, nem <style> novo): a política não tem mais unsafe-inline',
+                    estilo[0] != 'rgb(255, 0, 0)' and estilo[1] != 'rgb(0, 255, 0)' and "unsafe-inline" not in p4.evaluate("document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]').content"), str(estilo))
+            molde = p4.evaluate("""(()=>{ let jogou=false; try{ setHTML(document.createElement('div'), '<b>x</b>'); }catch(e){ jogou=e instanceof TypeError; }
+                return [jogou, h`<i>${'<img src=x onerror=alert(1)>'}</i>`.s, h`${[h`<b>${'&'}</b>`, '<']}`.s]; })()""")
+            confere('HTML do código só entra pelo molde: texto solto é recusado e tudo é escapado por padrão',
+                    molde == [True, '<i>&lt;img src=x onerror=alert(1)&gt;</i>', '<b>&amp;</b>&lt;'], str(molde))
+            codigo = (PASTA_APP / 'index.html').read_text(encoding='utf-8')
+            js = ''.join(re.findall(r'<script>(.*?)</script>', codigo, re.S))
+            soltos = [m for m in ('insertAdjacentHTML', 'outerHTML', 'document.write') if m in js]
+            confere('nenhum outro jeito de pôr HTML na página no código (só o setHTML usa innerHTML)', js.count('.innerHTML') == 1 and not soltos and ' style="' not in codigo,
+                    f"innerHTML: {js.count('.innerHTML')}, outros: {soltos}")
+            # o nome que o leitor de tela lê: o texto sem o que está escondido dele (aria-hidden), ou o aria-label
+            emo = p4.evaluate("""[...document.querySelectorAll('button, summary')].map(b=>{ if(b.getAttribute('aria-label')) return '';
+                const c=b.cloneNode(true); c.querySelectorAll('[aria-hidden=true]').forEach(e=>e.remove()); return c.textContent.trim(); })
+                .filter(t=>/^[\\u2190-\\u27bf\\u2b00-\\u2bff]|^\\p{Extended_Pictographic}/u.test(t) && /\\s\\S/.test(t)).map(t=>t.slice(0,20))""")
+            confere('botões com emoji no começo têm nome sem o emoji pro leitor de tela', not emo, str(emo))
+            p4.evaluate("document.documentElement.dataset.theme='dark'; $('pickErr').textContent='Erro de teste'")
+            ctr = p4.evaluate(f"({CONTRASTE})('#pickErr', '#drop')")
+            confere('mensagem de erro legível no tema escuro (pelo menos 4,5:1)', ctr >= 4.5, f'{ctr}:1')
+            ctx4.close()
+            spec = importlib.util.spec_from_file_location('carimbar', AQUI.parent / '.github' / 'carimbar.py')
+            carimbo = importlib.util.module_from_spec(spec); spec.loader.exec_module(carimbo)
+            pub = pathlib.Path(tempfile.mkdtemp(prefix='pixelart-pub-'))
+            for n in ('index.html', 'sw.js'): shutil.copy(AQUI.parent / n, pub / n)
+            carimbo.carimbar(pub, versao='abc123def456', endereco='https://alguem.github.io/pixel-art')
+            carimbo.carimbar(pub, versao='abc123def456', endereco='https://alguem.github.io/pixel-art')  # de novo: não duplica nada
+            pag = (pub / 'index.html').read_text(encoding='utf-8')
+            confere('a publicação ganha a prévia de link com endereço completo e a versão do ajudante offline',
+                    pag.count('Content-Security-Policy') == 1 and pag.count('og:image" content="https://alguem.github.io/pixel-art/screenshots/previa.png"') == 1
+                    and "const VERSAO = PREFIXO + 'abc123def456';" in (pub / 'sw.js').read_text(encoding='utf-8'))
+            # arquivo salvo no Windows (quebra de linha \r\n): a impressão digital tem que bater do mesmo jeito
+            crlf = pathlib.Path(tempfile.mkdtemp(prefix='pixelart-crlf-'))
+            (crlf / 'index.html').write_bytes((AQUI.parent / 'index.html').read_text(encoding='utf-8').replace('\n', '\r\n').encode('utf-8'))
+            carimbo.carimbar(crlf)
+            ctx5 = nav.new_context(); p5 = ctx5.new_page(); p5.goto((crlf / 'index.html').as_uri()); p5.wait_for_timeout(400)
+            confere('index.html com quebra de linha do Windows continua abrindo depois do carimbo', p5.evaluate(ABERTO))
+            ctx5.close()
+        nav.close()
+    falhas = resultados.count(False)
+    print(f'\n{len(resultados) - falhas} de {len(resultados)} conferências ok.' + ('' if not falhas else f' {falhas} FALHARAM.'))
+    sys.exit(1 if falhas else 0)
+
+
+if __name__ == '__main__':
+    main()

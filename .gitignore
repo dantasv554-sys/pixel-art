@@ -1,0 +1,3 @@
+tests/imagens-locais/
+tests/esperado-locais.json
+__pycache__/

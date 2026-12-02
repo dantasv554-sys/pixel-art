@@ -1,0 +1,11 @@
+# Avisa (com um pedido de mudança) quando sair versão nova das Actions ou do Playwright dos testes.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+  - package-ecosystem: pip
+    directory: /tests
+    schedule:
+      interval: monthly
