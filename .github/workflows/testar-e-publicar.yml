@@ -91,7 +91,7 @@ jobs:
         # testes, automação e README não vão ao ar. Depois carimba a cópia: política de segurança com a impressão
         # digital do código publicado, prévia de link com o endereço do site e a versão do ajudante offline.
         run: python .github/carimbar.py . --site _site --versao "${GITHUB_SHA::12}" --endereco "${{ steps.pages.outputs.base_url }}/"
-      - uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3
+      - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: _site
       - id: deploy
