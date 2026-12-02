@@ -4,7 +4,9 @@
 
 Serve pra contas de passar ferro (hama/perler beads), ponto-cruz, crochê e tricô, pintura com diamantes, mosaico de bloquinhos de montar e pixel art. Funciona no computador e no celular, dá pra instalar como app e funciona sem internet.
 
-👉 **Abrir o app:** `https://SEU-USUARIO.github.io/NOME-DO-REPOSITORIO/` *(troque pelo seu endereço depois de publicar)*
+👉 **Abrir o app:** https://dantasv554-sys.github.io/pixel-art/
+
+📥 **Sem internet e sem instalar nada:** baixe o `PIXEL_ART.html` na [última versão](https://github.com/dantasv554-sys/pixel-art/releases/latest) e abra com dois cliques.
 
 ![Tela Montar: passo a passo por trechos, com o total de cada sequência](screenshots/3-montar.png)
 
@@ -90,7 +92,7 @@ A política de segurança (só roda o código e o estilo do próprio app) é col
 | Cópia | Tem a política? |
 |---|---|
 | O site publicado pelas Actions | Sim, carimbado a cada publicação. |
-| O `PIXEL_ART.html` de dois cliques que vem junto com este pacote | Sim, carimbado na montagem. |
+| O `PIXEL_ART.html` de dois cliques (na página de versões, *Releases*) | Sim, carimbado na montagem. |
 | O `index.html` deste repositório, aberto direto | Não, de propósito: é o arquivo que você edita (a impressão digital tem que ser calculada sobre o que vai ao ar). |
 
 Nas três, o texto que vem de fora (nome de projeto, nome de cor, arquivo importado) passa pelo mesmo escape antes de virar HTML; a política é uma segunda camada. Pra gerar uma cópia de dois cliques carimbada a partir do repositório: `python .github/carimbar.py . --site minha-copia` e abra `minha-copia/index.html`.

@@ -2808,7 +2808,13 @@ const DB={ db:null, broken:false,
       }catch(e){ this.lastErr=(e&&e.name)||'erro'; res(null); } }); },
   all(){ return this.run('readonly',st=>st.getAll()); },
   get(id){ return this.run('readonly',st=>st.get(id)); },
-  put(p){ return this.run('readwrite',st=>st.put(p)); },
+  // O Safari em janela anônima não guarda Blob no banco ("Error preparing Blob/File data"): a transação é desfeita.
+  // Aí a imagem vai como texto (data:), que o app já sabe abrir, e o registro fica com ela assim (é dele que sai a
+  // gravação de emergência ao fechar). Só quando o Blob falhou: nos outros casos nada muda.
+  async put(p){ let ok=await this.run('readwrite',st=>st.put(p));
+    if(!ok && p && p.src instanceof Blob){ const b=p.src; let t=null; try{ t=await blobToDataURL(b); }catch(e){ /* sem texto: fica o erro do Blob */ }
+      if(t){ p.src=t; ok=await this.run('readwrite',st=>st.put(p)); if(!ok) p.src=b; } }
+    return ok; },
   del(id){ return this.run('readwrite',st=>st.delete(id)); },
 };
 const SETTINGS=['mode','tol','manP','manPv','cvW','cvK','cvSat','cvCon','cvDith','cvClean','cvBg','cvOut','cvOutCol','splitOutline'];
@@ -2981,7 +2987,7 @@ async function exportProject(){
   clearTimeout(saveT); await saveProject();
   const base = S.projId ? await DB.get(S.projId) : null;
   const p = fillRecord({...(base||{created:Date.now(), name:projName()})});
-  let src=null; try{ src = await blobToDataURL(base&&base.src&&!S.srcDirty ? base.src : await srcBlob()); }catch(e){ /* sem a imagem: o arquivo sai só com o gráfico, que abre do mesmo jeito */ }
+  let src=null; try{ const b = base&&base.src&&!S.srcDirty ? base.src : await srcBlob(); src = typeof b==='string' ? b : await blobToDataURL(b); }catch(e){ /* sem a imagem: o arquivo sai só com o gráfico, que abre do mesmo jeito */ }
   delete p.id; p.src=src;
   downloadBlob(new Blob([JSON.stringify({app:'PIXEL ART', formato:FORMATO, salvoEm:new Date().toISOString(), projeto:p})],{type:'application/json'}), fileBase()+'.pixelart.json');
   toast('📦 Projeto salvo em arquivo. Pra continuar em outro aparelho, abra esse arquivo lá, na tela inicial.');
