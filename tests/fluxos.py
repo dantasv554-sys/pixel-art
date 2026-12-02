@@ -374,13 +374,15 @@ def main():
             confere('"Endireitar": Esc fecha e o foco volta pro botão', pg.evaluate("$('persp').hidden") and focado(pg) == 'perspBtn')
             falsos = pg.evaluate("[...document.querySelectorAll('[role=button]')].filter(e=>e.tagName!=='BUTTON').map(e=>e.tagName+'#'+e.id)")
             confere('nenhum "botão de mentira" sobrou (label ou div fingindo ser botão)', not falsos, str(falsos))
-            tela(pg, 'escolher'); pg.focus('#openBtn')
+            tela(pg, 'escolher'); navegador.esperar(pg, 'NAV.skip===0', 5000); pg.focus('#openBtn')
+            motivo = ''
             try:
                 with pg.expect_file_chooser(timeout=5000) as fc: pg.keyboard.press('Enter')
                 abriu = fc.value.element.evaluate('e => e.id') == 'file'
-            except Exception:
+            except Exception as e:
                 abriu = False
-            confere('"Abrir imagem" é um botão de verdade e abre o seletor com Enter', abriu and pg.evaluate("$('openBtn').tagName") == 'BUTTON')
+                motivo = (str(e).strip().splitlines() or [''])[0][:90] + ' · ' + str(pg.evaluate("[document.activeElement && document.activeElement.id, NAV.skip, JSON.stringify(history.state), scr(), !!dlgTopEl()]"))
+            confere('"Abrir imagem" é um botão de verdade e abre o seletor com Enter', abriu and pg.evaluate("$('openBtn').tagName") == 'BUTTON', motivo)
 
         with secao('Projeto em arquivo'):
             tela(pg, 'montar')
