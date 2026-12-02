@@ -6,7 +6,7 @@ São dois scripts. Os dois abrem o app de verdade, num navegador sem janela.
   conferida e guardada em `esperado.json`: tipo, tamanho da grade, cores, vazios, dúvidas e a **grade
   inteira**. Quando algo muda, diz exatamente o quê, até o quadradinho:
   `MUDOU 01_pixelart_7x.jpg: 1 quadradinho(s) mudaram (ex.: linha 6 coluna 8: #3c77db -> #50b45a)`.
-- **`fluxos.py`**: confere o que não é "ler uma imagem" (122 conferências): montagem até o fim e o
+- **`fluxos.py`**: confere o que não é "ler uma imagem" (131 conferências): montagem até o fim e o
   "Terminei a peça"; as quatro janelas (foco dentro, resto da página isolado, Tab preso, Esc, foco de
   volta pra quem abriu); a lista de cores e o gráfico pelo teclado (subir, renomear, andar pelos
   quadradinhos, pintar no Editar, pular de trecho, contar); o gráfico em texto; nenhum "botão de mentira";
@@ -28,7 +28,8 @@ São dois scripts. Os dois abrem o app de verdade, num navegador sem janela.
   campo com nome e nenhum rótulo com outro controle dentro; o nome lido igual ao texto da tela; o Voltar do
   navegador entre as telas e o título da aba; a gravação de emergência ao fechar a aba começando dentro do
   próprio evento; a lista de texto acompanhando o cursor; o aviso (e só ele) quando o app não consegue
-  começar; o ajudante offline renovando ícones velhos sem gastar requisição com os novos; o projeto guardado também no Safari em janela anônima, que não aceita a imagem como Blob no banco
+  começar; o ajudante offline renovando ícones velhos sem gastar requisição com os novos; o app em inglês (navegador em inglês: nenhum texto, rótulo ou ajuda em português, troca de idioma
+  no meio da montagem, ida e volta); o projeto guardado também no Safari em janela anônima, que não aceita a imagem como Blob no banco
   (imitado em qualquer navegador); e o site publicado só com os arquivos do app. Usa só os exemplos do app e
   imagens geradas na hora.
   Se uma parte quebrar no meio, ela aparece como falha e as outras continuam rodando.

@@ -90,7 +90,7 @@ def main():
                 for i in range(4): casos[f'exemplo {i+1}'] = abrir_exemplo(i)
             agora = {}
             for nome, abrir in casos.items():
-                pg = nav.new_page(viewport={'width': 1280, 'height': 900})
+                pg = nav.new_page(viewport={'width': 1280, 'height': 900}, locale='pt-BR')
                 agora[nome] = ler(pg, abrir); pg.close()
             alvo = AQUI / arq
             if gravar:

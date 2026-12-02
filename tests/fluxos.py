@@ -38,11 +38,17 @@ def confere(nome, ok, detalhe=''):
 
 
 def nova_pagina(nav, js_extra=None, **kw):
+    # as conferências em português rodam com o navegador em português (a parte em inglês muda isso)
+    kw.setdefault('locale', 'pt-BR')
     ctx = nav.new_context(accept_downloads=True, **kw)
     ctx.add_init_script(VIGIA_CSP)
     if js_extra: ctx.add_init_script(js_extra)
     pg = ctx.new_page(); erros = []
     pg.on('pageerror', lambda e: erros.append(str(e)[:200]))
+    # Com um ouvinte fixo, o Playwright deixa a interceptação do seletor de arquivo ligada o tempo todo. Sem ele, cada
+    # expect_file_chooser liga a interceptação na hora, e um Enter apertado logo em seguida às vezes chega antes dela:
+    # o seletor abre "de verdade" (e some, sem tela) e o teste falha por acaso (1 em 3 vezes, medido num laço).
+    pg.on('filechooser', lambda fc: None)
     pg.goto(APP); pg.wait_for_timeout(300)
     pg.evaluate("store('molde-craft','quad'); applyCraft('quad'); $('craftPick').hidden=true")
     return ctx, pg, erros
@@ -52,7 +58,7 @@ def tela(pg, nome):
     if pg.evaluate('scr()') != nome:
         pg.click(f'.stepsnav button[data-go={nome}]'); pg.wait_for_timeout(300)
         # voltar de tela faz o histórico do navegador voltar junto, e isso termina depois (de forma assíncrona):
-        # espera terminar, senão um seletor de arquivo aberto logo em seguida às vezes não abre
+        # espera terminar, pra próxima conferência começar com a tela parada
         navegador.esperar(pg, 'NAV.skip===0', 5000)
 
 
@@ -96,6 +102,21 @@ COMPARA_LEVE = """(()=>{ S.count=[[1,1],[2,2]]; S.kc=[1,3]; const cv=$('cv'), x=
   const dif=(P,Q)=>{ let px=0, mx=0, ve=0; for(let i=0;i<P.length;i+=4){ let m=0; for(let k=0;k<4;k++) m=Math.max(m,Math.abs(P[i+k]-Q[i+k])); if(m){ px++; mx=Math.max(mx,m); if(m>40) ve++; } } return [px, mx, ve]; };
   draw(); const A=ler(); drawLight(); drawLight(); const B=ler(); drawLight(); const C=ler();
   return {cheio:dif(A,B), deNovo:dif(B,C), pixels:cv.width*cv.height, baseOk:S._baseOk}; })()"""
+
+# texto em português que sobrou na tela (texto, rótulos e dicas), pra conferir o app em inglês
+SOBRA_PT = """(() => {
+  const PT = /[ãõçáéíóúâêôà]|\\b(não|você|pra|com|uma|um|seu|sua|ou|da|das|dos|na|nas|nos|em|de|cores?|imagem|gráfico|projetos?|montar|linhas?|colunas?|etapas?|trechos?|dúvidas?|quadradinhos?|salvar|abrir|toque|clique|aqui|ajuda|tela|fundo|contorno|vazios?|pronto|desfazer|apagar|trocar|guardar|mais|menos|sem)\\b/i;
+  const fora = n => n.closest && n.closest('#langBtn, script, style, #srcname');
+  const achou = [];
+  const w = document.createTreeWalker(document.body, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+  for (let n = w.currentNode; n; n = w.nextNode()) {
+    if (n.nodeType === 3) { if (PT.test(n.nodeValue) && !fora(n.parentElement)) achou.push(n.nodeValue.trim().slice(0, 60)); continue; }
+    if (fora(n)) continue;
+    for (const a of ['aria-label', 'title', 'alt', 'aria-roledescription', 'aria-valuetext', 'placeholder'])
+      if (n.hasAttribute(a) && PT.test(n.getAttribute(a))) achou.push(a + '=' + n.getAttribute(a).slice(0, 60));
+  }
+  return [...new Set(achou)];
+})()"""
 
 
 CONTRASTE = """(sel, fundoSel) => { const rgb = c => c.match(/[\\d.]+/g).slice(0, 3).map(Number);
@@ -616,11 +637,52 @@ def main():
             confere('nenhum erro na página', not erros7, '; '.join(erros7)[:120])
             ctx7.close()
 
+        with secao('Em inglês (navegador em inglês)'):
+            ctx8, p8, erros8 = nova_pagina(nav, locale='en-US')
+            confere('abre em inglês quando o navegador não está em português',
+                    p8.evaluate("[document.documentElement.lang, $('openBtn').textContent.trim(), $('langBtn').textContent]") == ['en', '📂 Open image', 'Português'])
+            sobras = []
+            sobras += p8.evaluate(SOBRA_PT)
+            p8.locator('.excard').nth(0).click(); navegador.esperar(p8, "scr()==='ajustar'")
+            p8.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true); $('unc').click(); $('cmp').click()")
+            sobras += p8.evaluate(SOBRA_PT)
+            confere('a leitura da imagem é descrita em inglês', p8.evaluate("$('detected').textContent").startswith('Read as: Pixel drawing'), p8.evaluate("$('detected').textContent"))
+            # cada "?" de ajuda
+            ajudas = p8.evaluate("""(()=>{ const out=[]; document.querySelectorAll('[data-h]').forEach(b=>{ b.click(); out.push($('tip').innerText); b.click(); }); return out; })()""")
+            pt_ajuda = [a[:60] for a in ajudas if p8.evaluate("t => /[ãõçáéíóúâêôà]|\\b(não|você|pra|com|uma|cores|quadradinhos)\\b/i.test(t)", a)]
+            p8.click('#goMontar'); p8.wait_for_timeout(600)
+            p8.evaluate("$('runMode').click()"); p8.click('#next'); p8.click('#next'); p8.wait_for_timeout(200)
+            p8.evaluate("$('seeRows').click()")
+            sobras += p8.evaluate(SOBRA_PT)
+            texto = p8.evaluate('rowsText()')
+            confere('nenhum texto em português na tela, nos rótulos nem nas dicas de ajuda', not sobras and not pt_ajuda and len(ajudas) >= 30,
+                    '; '.join(sobras + pt_ajuda)[:300])
+            confere('o gráfico em texto sai em inglês', 'Colors, in building order:' in texto and 'Row 1:' in texto and 'Linha' not in texto, texto[:120])
+            # celular: a barra de baixo
+            ctx9, p9, erros9 = nova_pagina(nav, locale='en-US', **navegador.celular())
+            p9.locator('.excard').nth(1).click(); navegador.esperar(p9, "scr()==='ajustar'"); p9.click('#goMontar'); p9.wait_for_timeout(600)
+            p9.click('#mNext'); p9.wait_for_timeout(200)
+            confere('a barra de baixo do celular também', not p9.evaluate(SOBRA_PT), str(p9.evaluate(SOBRA_PT))[:200])
+            ctx9.close()
+            # trocar de idioma no meio da montagem, ida e volta
+            antes = p8.evaluate('[S.step, S.seg]')
+            p8.click('#langBtn'); p8.wait_for_timeout(200)
+            pt = p8.evaluate("[document.documentElement.lang, $('langBtn').textContent, $('stepLabel').textContent, $('backAjustar').textContent.trim(), load('pixelart-lang')]")
+            confere('o botão troca pra português na hora, sem perder a etapa', pt[0] == 'pt-BR' and pt[1] == 'English' and pt[2].startswith(f'Etapa {antes[0]} de') and pt[3] == '◀ Voltar aos ajustes' and pt[4] == 'pt'
+                    and p8.evaluate('[S.step, S.seg]') == antes and antes[0] >= 1, f'{pt} {antes}')
+            p8.click('#langBtn'); p8.wait_for_timeout(200)
+            confere('e volta pro inglês sem sobrar nada em português', not p8.evaluate(SOBRA_PT) and p8.evaluate("$('stepLabel').textContent").startswith(f'Step {antes[0]} of'),
+                    str(p8.evaluate(SOBRA_PT))[:200])
+            p8.reload(); p8.wait_for_timeout(500)
+            confere('a escolha fica guardada', p8.evaluate("document.documentElement.lang") == 'en')
+            confere('nenhum erro na página', not erros8, '; '.join(erros8)[:120])
+            ctx8.close()
+
         with secao('Ajudante offline (site de teste em 127.0.0.1)'):
             site = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(SiteDeTeste, directory=str(PASTA_APP)))
             threading.Thread(target=site.serve_forever, daemon=True).start()
             base = f'http://127.0.0.1:{site.server_address[1]}'
-            ctx3 = nav.new_context(); ctx3.add_init_script(VIGIA_CSP); p3 = ctx3.new_page(); erros3 = []
+            ctx3 = nav.new_context(locale='pt-BR'); ctx3.add_init_script(VIGIA_CSP); p3 = ctx3.new_page(); erros3 = []
             p3.on('pageerror', lambda e: erros3.append(str(e)[:200]))
             try:
                 p3.goto(base + '/vizinho')
@@ -665,7 +727,7 @@ def main():
             confere('a publicação leva só os arquivos do app (sem testes, automação ou README)', arquivos == esperado, str(arquivos))
             quebrado = pathlib.Path(tempfile.mkdtemp(prefix='pixelart-quebrado-'))
             (quebrado / 'index.html').write_text((PASTA_APP / 'index.html').read_text(encoding='utf-8').replace('</script>', '/* mexido depois do carimbo */</script>', 1), encoding='utf-8')
-            ctx6 = nav.new_context(); p6 = ctx6.new_page(); p6.goto((quebrado / 'index.html').as_uri()); p6.wait_for_timeout(3200)
+            ctx6 = nav.new_context(locale='pt-BR'); p6 = ctx6.new_page(); p6.goto((quebrado / 'index.html').as_uri()); p6.wait_for_timeout(3200)
             confere('se o app não consegue começar, aparece um aviso dizendo o que fazer (em vez de página parada)',
                     p6.evaluate("getComputedStyle($$aviso=document.getElementById('semApp')).visibility") == 'visible' if False else
                     p6.evaluate("(()=>{ const a=document.getElementById('semApp'); return !!a && getComputedStyle(a).visibility==='visible'; })()"))
@@ -718,7 +780,7 @@ def main():
             crlf = pathlib.Path(tempfile.mkdtemp(prefix='pixelart-crlf-'))
             (crlf / 'index.html').write_bytes((AQUI.parent / 'index.html').read_text(encoding='utf-8').replace('\n', '\r\n').encode('utf-8'))
             carimbo.carimbar(crlf)
-            ctx5 = nav.new_context(); p5 = ctx5.new_page(); p5.goto((crlf / 'index.html').as_uri()); p5.wait_for_timeout(400)
+            ctx5 = nav.new_context(locale='pt-BR'); p5 = ctx5.new_page(); p5.goto((crlf / 'index.html').as_uri()); p5.wait_for_timeout(400)
             confere('index.html com quebra de linha do Windows continua abrindo depois do carimbo', p5.evaluate(ABERTO))
             ctx5.close()
         nav.close()

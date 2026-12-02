@@ -1,8 +1,8 @@
 {
   "name": "PIXEL ART",
   "short_name": "PIXEL ART",
-  "description": "Transforma qualquer imagem num gráfico de quadradinhos e guia a montagem cor por cor: contas de passar ferro, ponto-cruz, crochê, diamantes, bloquinhos e pixel art.",
-  "lang": "pt-BR",
+  "description": "Turn any image into a bead, cross-stitch or crochet pattern and build it one color at a time: fuse beads, cross-stitch, crochet, diamond painting, brick mosaics and pixel art. · Transforma qualquer imagem num gráfico e guia a montagem cor por cor.",
+  "lang": "en",
   "id": "./",
   "start_url": "./",
   "scope": "./",
