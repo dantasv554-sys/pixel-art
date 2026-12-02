@@ -51,6 +51,9 @@ def nova_pagina(nav, js_extra=None, **kw):
 def tela(pg, nome):
     if pg.evaluate('scr()') != nome:
         pg.click(f'.stepsnav button[data-go={nome}]'); pg.wait_for_timeout(300)
+        # voltar de tela faz o histórico do navegador voltar junto, e isso termina depois (de forma assíncrona):
+        # espera terminar, senão um seletor de arquivo aberto logo em seguida às vezes não abre
+        navegador.esperar(pg, 'NAV.skip===0', 5000)
 
 
 def abrir_imagem(pg, caminho):
