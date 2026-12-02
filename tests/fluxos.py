@@ -87,9 +87,10 @@ SEM_BLOB = """(() => { const put = IDBObjectStore.prototype.put;
     if (v && v.src instanceof Blob) { const r = put.call(this, Object.assign({}, v, {src: null}), ...a); this.transaction.abort(); return r; }
     return put.call(this, v, ...a); }; })()"""
 
-# desenho completo × só a camada de cima redesenhada sobre a cópia da grade: [pixels diferentes, maior diferença]
+# desenho completo × só a camada de cima redesenhada sobre a cópia da grade:
+# [pixels diferentes, maior diferença, pixels com diferença que dá pra ver (mais de 40 níveis de 255)]
 COMPARA_LEVE = """(()=>{ S.count=[[1,1],[2,2]]; S.kc=[1,3]; const cv=$('cv'), x=cv.getContext('2d'), ler=()=>x.getImageData(0,0,cv.width,cv.height).data;
-  const dif=(P,Q)=>{ let px=0, mx=0; for(let i=0;i<P.length;i+=4){ let m=0; for(let k=0;k<4;k++) m=Math.max(m,Math.abs(P[i+k]-Q[i+k])); if(m){ px++; mx=Math.max(mx,m); } } return [px, mx]; };
+  const dif=(P,Q)=>{ let px=0, mx=0, ve=0; for(let i=0;i<P.length;i+=4){ let m=0; for(let k=0;k<4;k++) m=Math.max(m,Math.abs(P[i+k]-Q[i+k])); if(m){ px++; mx=Math.max(mx,m); if(m>40) ve++; } } return [px, mx, ve]; };
   draw(); const A=ler(); drawLight(); drawLight(); const B=ler(); drawLight(); const C=ler();
   return {cheio:dif(A,B), deNovo:dif(B,C), pixels:cv.width*cv.height, baseOk:S._baseOk}; })()"""
 
@@ -264,14 +265,16 @@ def main():
             pg.keyboard.press('Home'); pg.keyboard.press('r'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('r')
             regua = pg.evaluate("[S.rulers.length, $('info').textContent]")
             confere('R no começo e R no fim fazem uma régua pelo teclado', regua[0] == n0 + 1 and 'régua' in regua[1], regua[1][:60])
-            # No WebKit, a régua desenhada sobre a cópia da grade sai com a suavização das bordas um tiquinho diferente
-            # (até 11 níveis de cor em uns 20 pixels, sem acumular); no Chromium e no Firefox sai igual, bit a bit.
-            # Um defeito de verdade (régua faltando, fora do lugar, desenhada duas vezes) passa longe desse limite.
+            # No WebKit, a régua desenhada sobre a cópia da grade sai com a suavização das bordas um pouco diferente
+            # (no WebKit 26: uns 20 pixels, até 11 níveis de cor de 255; no 27: uns 70 pixels, até 23), sem acumular.
+            # No Chromium e no Firefox sai igual, bit a bit. A conta exige que a diferença não dê pra ver: nenhum pixel
+            # com mais de 40 níveis e no máximo 1% dos pixels. Um defeito de verdade passa longe disso (régua faltando:
+            # ~1900 pixels, até 209 níveis; um pixel fora do lugar: ~700 pixels, até 229; desenhada duas vezes: ~2900).
             comp = pg.evaluate(COMPARA_LEVE)
-            px, mx = comp['cheio']
-            confere('redesenhar só a camada de cima (régua, contagem, cursor) dá o mesmo desenho (só a suavização da borda pode variar um tiquinho)',
-                    comp['baseOk'] and mx <= 16 and px <= comp['pixels'] * 0.002, f"{px} pixels diferentes, até {mx} níveis")
-            confere('e redesenhar de novo dá exatamente o mesmo (nada se acumula)', comp['deNovo'] == [0, 0], str(comp['deNovo']))
+            px, mx, ve = comp['cheio']
+            confere('redesenhar só a camada de cima (régua, contagem, cursor) dá o mesmo desenho (sem diferença que dê pra ver)',
+                    comp['baseOk'] and ve == 0 and px <= comp['pixels'] * 0.01, f"{px} pixels diferentes, até {mx} níveis")
+            confere('e redesenhar de novo dá exatamente o mesmo (nada se acumula)', comp['deNovo'] == [0, 0, 0], str(comp['deNovo']))
             pg.keyboard.press('Escape'); pg.wait_for_timeout(100)
             confere('Esc apaga as medidas', pg.evaluate("!S.rulers.length && !S.count"))
             # corrigir um quadradinho no Editar, só com o teclado
