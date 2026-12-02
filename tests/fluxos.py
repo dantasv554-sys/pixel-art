@@ -249,10 +249,12 @@ def main():
         with secao('Gráfico pelo teclado'):
             pg.evaluate("S.step=0; S.kc=null; renderAll()")
             confere('o gráfico tem uma descrição pra leitor de tela', pg.evaluate("$('cv').getAttribute('aria-label')").startswith('Gráfico de'))
+            pg.evaluate("window.__pm=[]; $('cv').addEventListener('pointermove', e => __pm.push([e.isTrusted, e.clientX, e.clientY]))")
             pg.focus('#cv'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('ArrowDown'); pg.wait_for_timeout(100)
             info = pg.evaluate("[$('info').textContent, $('cvLive').textContent, S.step]")
+            pm = pg.evaluate('__pm')
             confere('as setas andam pelos quadradinhos e dizem onde estão (sem trocar a etapa)',
-                    info[0].startswith('Linha 2, coluna 2:') and info[1] == info[0] and info[2] == 0, str(info))
+                    info[0].startswith('Linha 2, coluna 2:') and info[1] == info[0] and info[2] == 0, str(info) + (f' · pointermove sem mexer o mouse: {pm}' if pm else ''))
             pg.keyboard.press('End'); fim = pg.evaluate("$('info').textContent")
             confere('End vai pro fim da linha', fim.startswith(f"Linha 2, coluna {pg.evaluate('S.C')}:"), fim[:30])
             pg.keyboard.press('Home'); pg.keyboard.press('c'); pg.wait_for_timeout(100)
@@ -293,6 +295,19 @@ def main():
             pg.focus('#cv'); pg.keyboard.press('Enter'); pg.wait_for_timeout(150)
             confere('Enter num trecho da cor atual pula pra ele (como o clique)', t is not None and pg.evaluate("S.seg") == t, f'trecho {t}')
             pg.evaluate("$('runMode').checked=false; S.step=0; renderAll()")
+            # o Safari manda "pointermove" sem o mouse ter mexido quando a página muda embaixo dele (imitado aqui):
+            # o cursor do teclado não pode perder a linha de informação pra casa embaixo do mouse parado
+            pg.locator('#cv').scroll_into_view_if_needed(); caixa = pg.locator('#cv').bounding_box()
+            mx_, my_ = round(caixa['x'] + 30), round(caixa['y'] + 30)
+            pg.mouse.move(mx_, my_); pg.wait_for_timeout(50); pelo_mouse = pg.evaluate("$('info').textContent")
+            pg.evaluate("S.kc=[5,5]"); pg.focus('#cv'); pg.keyboard.press('ArrowDown'); pg.wait_for_timeout(50); teclado = pg.evaluate("$('info').textContent")
+            pg.evaluate(f"$('cv').dispatchEvent(new PointerEvent('pointermove', {{pointerType:'mouse', clientX:{mx_}, clientY:{my_}, bubbles:true}}))")
+            depois = pg.evaluate("$('info').textContent")
+            pg.mouse.move(mx_ + 40, my_); pg.wait_for_timeout(50); mexeu = pg.evaluate("$('info').textContent")
+            confere('mouse parado em cima do gráfico não rouba a informação do cursor do teclado (e mexer o mouse mostra a casa dele)',
+                    teclado.startswith('Linha 7, coluna 6') and depois == teclado and mexeu not in (teclado, pelo_mouse),
+                    f'{pelo_mouse[:22]} / {teclado[:22]} / {depois[:22]} / {mexeu[:22]}')
+            pg.mouse.move(0, 0); pg.keyboard.press('Escape'); pg.evaluate("S.kc=null; renderAll()")
 
         with secao('Gráfico em texto'):
             pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")

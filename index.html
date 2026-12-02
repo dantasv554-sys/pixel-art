@@ -2358,6 +2358,10 @@ cvEl.addEventListener('pointerdown',e=>{
   cvEl.setPointerCapture(e.pointerId); e.preventDefault();
 });
 cvEl.addEventListener('pointermove',e=>{
+  // O Safari manda "pointermove" sem o mouse ter mexido (quando a página rola ou muda embaixo dele). Esse não conta:
+  // senão, quem anda pelo gráfico com o teclado vê a linha de informação pular pra casa embaixo do mouse parado.
+  if(e.pointerType==='mouse' && !S.drag && !S.painting && e.clientX===S._mx && e.clientY===S._my) return;
+  S._mx=e.clientX; S._my=e.clientY;
   // mouse em cima da etiqueta do trecho: ela some pra deixar ver o que tem embaixo
   if(S._badge){ const rc=cvEl.getBoundingClientRect(), px=e.clientX-rc.left, py=e.clientY-rc.top, B=S._badge;
     const over=px>=B.x-4&&px<=B.x+B.w+4&&py>=B.y-4&&py<=B.y+B.h+4;
