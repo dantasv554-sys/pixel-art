@@ -37,9 +37,10 @@ def confere(nome, ok, detalhe=''):
     print(f'  {"ok    " if ok else "FALHOU"} {nome}' + (f'  ({detalhe})' if detalhe else ''))
 
 
-def nova_pagina(nav, **kw):
+def nova_pagina(nav, js_extra=None, **kw):
     ctx = nav.new_context(accept_downloads=True, **kw)
     ctx.add_init_script(VIGIA_CSP)
+    if js_extra: ctx.add_init_script(js_extra)
     pg = ctx.new_page(); erros = []
     pg.on('pageerror', lambda e: erros.append(str(e)[:200]))
     pg.goto(APP); pg.wait_for_timeout(300)
@@ -50,6 +51,9 @@ def nova_pagina(nav, **kw):
 def tela(pg, nome):
     if pg.evaluate('scr()') != nome:
         pg.click(f'.stepsnav button[data-go={nome}]'); pg.wait_for_timeout(300)
+        # voltar de tela faz o histórico do navegador voltar junto, e isso termina depois (de forma assíncrona):
+        # espera terminar, senão um seletor de arquivo aberto logo em seguida às vezes não abre
+        navegador.esperar(pg, 'NAV.skip===0', 5000)
 
 
 def abrir_imagem(pg, caminho):
@@ -77,6 +81,21 @@ def secao(nome):
 
 # anota toda vez que a política de segurança (CSP) barrar alguma coisa
 VIGIA_CSP = "window.__csp=[]; document.addEventListener('securitypolicyviolation', e => window.__csp.push(e.violatedDirective + ' ' + (e.blockedURI || '')))"
+
+# O Safari em janela anônima (e o WebKit numa sessão que não grava em disco, como a dos testes) não aceita Blob
+# no banco do aparelho: a transação é desfeita ("Error preparing Blob/File data to be stored in object store").
+# Aqui o mesmo comportamento é imitado em qualquer navegador, pra conferir que o app se vira sem ele.
+SEM_BLOB = """(() => { const put = IDBObjectStore.prototype.put;
+  IDBObjectStore.prototype.put = function (v, ...a) {
+    if (v && v.src instanceof Blob) { const r = put.call(this, Object.assign({}, v, {src: null}), ...a); this.transaction.abort(); return r; }
+    return put.call(this, v, ...a); }; })()"""
+
+# desenho completo × só a camada de cima redesenhada sobre a cópia da grade:
+# [pixels diferentes, maior diferença, pixels com diferença que dá pra ver (mais de 40 níveis de 255)]
+COMPARA_LEVE = """(()=>{ S.count=[[1,1],[2,2]]; S.kc=[1,3]; const cv=$('cv'), x=cv.getContext('2d'), ler=()=>x.getImageData(0,0,cv.width,cv.height).data;
+  const dif=(P,Q)=>{ let px=0, mx=0, ve=0; for(let i=0;i<P.length;i+=4){ let m=0; for(let k=0;k<4;k++) m=Math.max(m,Math.abs(P[i+k]-Q[i+k])); if(m){ px++; mx=Math.max(mx,m); if(m>40) ve++; } } return [px, mx, ve]; };
+  draw(); const A=ler(); drawLight(); drawLight(); const B=ler(); drawLight(); const C=ler();
+  return {cheio:dif(A,B), deNovo:dif(B,C), pixels:cv.width*cv.height, baseOk:S._baseOk}; })()"""
 
 
 CONTRASTE = """(sel, fundoSel) => { const rgb = c => c.match(/[\\d.]+/g).slice(0, 3).map(Number);
@@ -230,10 +249,12 @@ def main():
         with secao('Gráfico pelo teclado'):
             pg.evaluate("S.step=0; S.kc=null; renderAll()")
             confere('o gráfico tem uma descrição pra leitor de tela', pg.evaluate("$('cv').getAttribute('aria-label')").startswith('Gráfico de'))
+            pg.evaluate("window.__pm=[]; $('cv').addEventListener('pointermove', e => __pm.push([e.isTrusted, e.clientX, e.clientY]))")
             pg.focus('#cv'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('ArrowDown'); pg.wait_for_timeout(100)
             info = pg.evaluate("[$('info').textContent, $('cvLive').textContent, S.step]")
+            pm = pg.evaluate('__pm')
             confere('as setas andam pelos quadradinhos e dizem onde estão (sem trocar a etapa)',
-                    info[0].startswith('Linha 2, coluna 2:') and info[1] == info[0] and info[2] == 0, str(info))
+                    info[0].startswith('Linha 2, coluna 2:') and info[1] == info[0] and info[2] == 0, str(info) + (f' · pointermove sem mexer o mouse: {pm}' if pm else ''))
             pg.keyboard.press('End'); fim = pg.evaluate("$('info').textContent")
             confere('End vai pro fim da linha', fim.startswith(f"Linha 2, coluna {pg.evaluate('S.C')}:"), fim[:30])
             pg.keyboard.press('Home'); pg.keyboard.press('c'); pg.wait_for_timeout(100)
@@ -249,10 +270,16 @@ def main():
             pg.keyboard.press('Home'); pg.keyboard.press('r'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('ArrowRight'); pg.keyboard.press('r')
             regua = pg.evaluate("[S.rulers.length, $('info').textContent]")
             confere('R no começo e R no fim fazem uma régua pelo teclado', regua[0] == n0 + 1 and 'régua' in regua[1], regua[1][:60])
-            iguais = pg.evaluate("""(()=>{ S.count=[[1,1],[2,2]]; S.kc=[1,3]; const cv=$('cv'), x=cv.getContext('2d');
-                draw(); const A=x.getImageData(0,0,cv.width,cv.height).data; drawLight(); drawLight(); const B=x.getImageData(0,0,cv.width,cv.height).data;
-                let d=0; for(let i=0;i<A.length;i++) if(A[i]!==B[i]) d++; return [d, S._baseOk]; })()""")
-            confere('redesenhar só a camada de cima (régua, contagem, cursor) dá exatamente o mesmo desenho', iguais == [0, True], str(iguais))
+            # No WebKit, a régua desenhada sobre a cópia da grade sai com a suavização das bordas um pouco diferente
+            # (no WebKit 26: uns 20 pixels, até 11 níveis de cor de 255; no 27: uns 70 pixels, até 23), sem acumular.
+            # No Chromium e no Firefox sai igual, bit a bit. A conta exige que a diferença não dê pra ver: nenhum pixel
+            # com mais de 40 níveis e no máximo 1% dos pixels. Um defeito de verdade passa longe disso (régua faltando:
+            # ~1900 pixels, até 209 níveis; um pixel fora do lugar: ~700 pixels, até 229; desenhada duas vezes: ~2900).
+            comp = pg.evaluate(COMPARA_LEVE)
+            px, mx, ve = comp['cheio']
+            confere('redesenhar só a camada de cima (régua, contagem, cursor) dá o mesmo desenho (sem diferença que dê pra ver)',
+                    comp['baseOk'] and ve == 0 and px <= comp['pixels'] * 0.01, f"{px} pixels diferentes, até {mx} níveis")
+            confere('e redesenhar de novo dá exatamente o mesmo (nada se acumula)', comp['deNovo'] == [0, 0, 0], str(comp['deNovo']))
             pg.keyboard.press('Escape'); pg.wait_for_timeout(100)
             confere('Esc apaga as medidas', pg.evaluate("!S.rulers.length && !S.count"))
             # corrigir um quadradinho no Editar, só com o teclado
@@ -268,6 +295,19 @@ def main():
             pg.focus('#cv'); pg.keyboard.press('Enter'); pg.wait_for_timeout(150)
             confere('Enter num trecho da cor atual pula pra ele (como o clique)', t is not None and pg.evaluate("S.seg") == t, f'trecho {t}')
             pg.evaluate("$('runMode').checked=false; S.step=0; renderAll()")
+            # o Safari manda "pointermove" sem o mouse ter mexido quando a página muda embaixo dele (imitado aqui):
+            # o cursor do teclado não pode perder a linha de informação pra casa embaixo do mouse parado
+            pg.locator('#cv').scroll_into_view_if_needed(); caixa = pg.locator('#cv').bounding_box()
+            mx_, my_ = round(caixa['x'] + 30), round(caixa['y'] + 30)
+            pg.mouse.move(mx_, my_); pg.wait_for_timeout(50); pelo_mouse = pg.evaluate("$('info').textContent")
+            pg.evaluate("S.kc=[5,5]"); pg.focus('#cv'); pg.keyboard.press('ArrowDown'); pg.wait_for_timeout(50); teclado = pg.evaluate("$('info').textContent")
+            pg.evaluate(f"$('cv').dispatchEvent(new PointerEvent('pointermove', {{pointerType:'mouse', clientX:{mx_}, clientY:{my_}, bubbles:true}}))")
+            depois = pg.evaluate("$('info').textContent")
+            pg.mouse.move(mx_ + 40, my_); pg.wait_for_timeout(50); mexeu = pg.evaluate("$('info').textContent")
+            confere('mouse parado em cima do gráfico não rouba a informação do cursor do teclado (e mexer o mouse mostra a casa dele)',
+                    teclado.startswith('Linha 7, coluna 6') and depois == teclado and mexeu not in (teclado, pelo_mouse),
+                    f'{pelo_mouse[:22]} / {teclado[:22]} / {depois[:22]} / {mexeu[:22]}')
+            pg.mouse.move(0, 0); pg.keyboard.press('Escape'); pg.evaluate("S.kc=null; renderAll()")
 
         with secao('Gráfico em texto'):
             pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
@@ -544,6 +584,37 @@ def main():
         confere('nenhum erro de JavaScript na página', not erros, '; '.join(erros[:2]))
         v1 = pg.evaluate('window.__csp')
         confere('a política de segurança não barrou nada do app em todos esses fluxos', not v1, str(v1)[:200])
+
+        with secao('Safari em janela anônima (o banco não aceita a imagem como Blob)'):
+            ctx7, p7, erros7 = nova_pagina(nav, js_extra=SEM_BLOB)
+            p7.locator('.excard').nth(0).click(); navegador.esperar(p7, "scr()==='ajustar'")
+            p7.click('#goMontar'); p7.wait_for_timeout(700)
+            ok = p7.evaluate('saveProject()')
+            gravado = p7.evaluate("(async()=>{ const p=await DB.get(S.projId); return p && [typeof p.src, String(p.src).slice(0,11)]; })()")
+            aviso = p7.evaluate("$('saveState').textContent")
+            confere('o projeto é guardado mesmo assim, com a imagem como texto', ok is True and gravado == ['string', 'data:image/'] and aviso.startswith('💾'), f'{ok} {gravado} {aviso[:30]}')
+            sinc = p7.evaluate("""(()=>{ let n=0; const orig=IDBObjectStore.prototype.put; IDBObjectStore.prototype.put=function(...a){ n++; return orig.apply(this,a); };
+                S.step=2; renderAll(); queueSave();
+                Object.defineProperty(document,'visibilityState',{value:'hidden',configurable:true}); document.dispatchEvent(new Event('visibilitychange'));
+                const dentro=n; IDBObjectStore.prototype.put=orig; return dentro; })()""")
+            p7.wait_for_timeout(300)
+            etapa = p7.evaluate("(async()=>{ await saving; const p=await DB.get(S.projId); return p && p.step; })()")
+            p7.evaluate("delete document.visibilityState")
+            confere('a gravação de emergência ao fechar também funciona', sinc == 1 and etapa == 2, f'gravações no evento: {sinc}, etapa guardada: {etapa}')
+            p7.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
+            with p7.expect_download() as dl: p7.click('#expProj')
+            arq7 = str(TMP / ('anonima-' + dl.value.suggested_filename)); dl.value.save_as(arq7)
+            j7 = json.loads(pathlib.Path(arq7).read_text(encoding='utf-8'))
+            confere('o arquivo de projeto continua levando a imagem original', str(j7['projeto'].get('src', '')).startswith('data:image/'))
+            ref7 = estado(p7)
+            p7.reload(); p7.wait_for_timeout(500)
+            p7.evaluate("store('molde-craft','quad'); applyCraft('quad'); $('craftPick').hidden=true")
+            p7.locator('.proj [data-a=open]').first.click(); navegador.esperar(p7, "scr()==='montar'", 10000)
+            got7 = estado(p7)
+            confere('e o projeto reabre igual, com a imagem original', all(got7[k] == ref7[k] for k in ('C', 'R', 'grade', 'cores', 'etapa')) and p7.evaluate('!!S.raw'),
+                    f"etapa {got7['etapa']}")
+            confere('nenhum erro na página', not erros7, '; '.join(erros7)[:120])
+            ctx7.close()
 
         with secao('Ajudante offline (site de teste em 127.0.0.1)'):
             site = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(SiteDeTeste, directory=str(PASTA_APP)))
