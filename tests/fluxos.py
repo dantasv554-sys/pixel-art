@@ -349,6 +349,14 @@ def main():
             vt = pA.evaluate("['cvW','cvK','tol','zoom','manPv','cmpPos'].map(id=>$(id).getAttribute('aria-valuetext'))")
             confere('os controles deslizantes dizem o valor com a unidade (aria-valuetext), e o número visível fica fora da leitura',
                     vt[0].endswith('de largura') and vt[1].endswith('cores') and all(vt) and pA.evaluate("[...document.querySelectorAll('.val')].every(v=>v.getAttribute('aria-hidden')==='true')"), str(vt))
+            escalas = pA.evaluate("[$('tol').getAttribute('aria-valuetext'), $('cvClean').getAttribute('aria-valuetext')]")
+            confere('controles sem unidade dizem a escala ("12, de 8 a 80", "nível 3 de 8")', escalas == ['12, de 8 a 80', 'nível 3 de 8'], str(escalas))
+            # o gráfico em texto já no Ajustar (é onde se confere a leitura)
+            pA.focus('#cv'); pA.keyboard.press('Tab'); aj = focado(pA); pA.keyboard.press('Enter'); pA.wait_for_timeout(200)
+            confere('no Ajustar também: depois do gráfico, o botão "Ver o gráfico em texto" abre o texto logo embaixo do gráfico',
+                    aj == 'cvTxt' and focado(pA) == 'rowsView' and pA.evaluate("$('rowsView').parentElement.id==='rightCol' && $('rowsView').textContent.includes('Linha 1:')"), f'{aj} -> {focado(pA)}')
+            pA.evaluate("$('tol').value=30; $('tol').dispatchEvent(new Event('input',{bubbles:true}))"); pA.wait_for_timeout(600)
+            pA.evaluate("$('seeRows').click()")
             pA.evaluate("$('cvW').value=60; $('cvW').dispatchEvent(new Event('input',{bubbles:true}))")
             confere('e acompanham quando o valor muda', pA.evaluate("$('cvW').getAttribute('aria-valuetext')").startswith('60 '), pA.evaluate("$('cvW').getAttribute('aria-valuetext')"))
             confere('erros são anunciados na hora (role=alert)', pA.evaluate("[$('err').getAttribute('role'), $('pickErr').getAttribute('role')]") == ['alert', 'alert'])
@@ -370,6 +378,7 @@ def main():
             livre = pA.evaluate('S.step')
             confere('← e → trocam de etapa só fora de campos, sem Alt/Ctrl/Shift e sem janela aberta',
                     [na_lista, com_alt, com_janela, livre] == [1, 1, [1, True], 2], str([na_lista, com_alt, com_janela, livre]))
+            pA.evaluate("if(!$('rowsView').hidden) $('seeRows').click()")
             pA.focus('#cv'); pA.keyboard.press('Tab')
             txt = pA.evaluate("[document.activeElement.id, getComputedStyle(document.activeElement).width]")
             pA.keyboard.press('Enter'); pA.wait_for_timeout(300)
@@ -833,6 +842,31 @@ def main():
             site = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(SiteDeTeste, directory=str(PASTA_APP)))
             threading.Thread(target=site.serve_forever, daemon=True).start()
             base = f'http://127.0.0.1:{site.server_address[1]}'
+            if navegador.NAVEGADOR == 'chromium':
+                # servidor à parte, simples (não mexe nas contagens do site de teste)
+                class Quieto(http.server.SimpleHTTPRequestHandler):
+                    def log_message(self, *a): pass
+                lento = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quieto, directory=str(PASTA_APP)))
+                threading.Thread(target=lento.serve_forever, daemon=True).start()
+                # conexão lenta (~60 KB/s: a página leva uns 5 s pra chegar): o aviso de falha nunca pode aparecer
+                falsos = []
+                for loc in ('pt-BR', 'en-US'):
+                    ctxL = nav.new_context(locale=loc, service_workers='block'); pL = ctxL.new_page()
+                    cdpL = ctxL.new_cdp_session(pL); cdpL.send('Network.enable')
+                    cdpL.send('Network.emulateNetworkConditions', {'offline': False, 'latency': 150, 'downloadThroughput': 60000, 'uploadThroughput': 60000})
+                    pL.goto(f'http://127.0.0.1:{lento.server_address[1]}/', wait_until='commit'); t0 = time.time(); comecou = None
+                    while time.time() - t0 < 30:
+                        try:
+                            e = pL.evaluate("(()=>{ const a=document.getElementById('semApp'); return [!!a && getComputedStyle(a).visibility==='visible', typeof S==='object' && !a]; })()")
+                        except Exception: e = [False, False]
+                        if e[0]: falsos.append(f'{loc} aos {time.time() - t0:.1f} s'); break
+                        if e[1]: comecou = time.time() - t0; break
+                        time.sleep(0.15)
+                    if comecou is None and not falsos: falsos.append(f'{loc}: não começou em 30 s')
+                    elif comecou is not None and comecou < 2.5: falsos.append(f'{loc}: começou em {comecou:.1f} s, a conexão lenta não pegou')
+                    ctxL.close()
+                lento.shutdown()
+                confere('com conexão lenta, o aviso "não conseguiu começar" nunca aparece enquanto o app ainda está chegando', not falsos, '; '.join(falsos))
             ctx3 = nav.new_context(locale='pt-BR'); ctx3.add_init_script(VIGIA_CSP); p3 = ctx3.new_page(); erros3 = []
             p3.on('pageerror', lambda e: erros3.append(str(e)[:200]))
             try:
@@ -895,6 +929,11 @@ def main():
             confere('e a página parada embaixo dele some (só o aviso fica), enquanto no app que começou nada some',
                     p6.evaluate("getComputedStyle(document.querySelector('main')).visibility") == 'hidden' and pg.evaluate("getComputedStyle(document.querySelector('main')).visibility") == 'visible')
             ctx6.close()
+            ctxN = nav.new_context(locale='pt-BR', java_script_enabled=False); pN = ctxN.new_page(); pN.goto(APP); pN.wait_for_timeout(3000)
+            confere('sem JavaScript, o aviso aparece (pelo relógio, já que nada vai começar)',
+                    pN.evaluate("getComputedStyle(document.getElementById('semApp')).visibility") == 'visible' if False else
+                    pN.locator('#semApp').is_visible())
+            ctxN.close()
             ctx7 = nav.new_context(locale='en-US'); p7 = ctx7.new_page(); p7.goto((quebrado / 'index.html').as_uri()); p7.wait_for_timeout(3200)
             confere('com o navegador em inglês também (a página escondida pra trocar o idioma não esconde o aviso)',
                     p7.evaluate("(()=>{ const a=document.getElementById('semApp'); return !!a && getComputedStyle(a).visibility==='visible' && getComputedStyle(document.querySelector('main')).visibility==='hidden'; })()"))
