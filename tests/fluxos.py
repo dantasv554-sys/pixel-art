@@ -343,6 +343,62 @@ def main():
                     len(linhas) == R and all(soma(l) == C for l in linhas), f'{len(linhas)} linhas, gráfico {C}×{R}')
             confere('com as cores na ordem de montagem no começo', pg.evaluate("cname(S.colors[S.order[0]])") in texto.split('Linha 1:')[0])
 
+        with secao('Auditoria de dezembro: teclado, avisos e leitor de tela'):
+            ctxA, pA, errosA = nova_pagina(nav)
+            pA.locator('.excard').nth(0).click(); navegador.esperar(pA, "scr()==='ajustar'")
+            vt = pA.evaluate("['cvW','cvK','tol','zoom','manPv','cmpPos'].map(id=>$(id).getAttribute('aria-valuetext'))")
+            confere('os controles deslizantes dizem o valor com a unidade (aria-valuetext), e o número visível fica fora da leitura',
+                    vt[0].endswith('de largura') and vt[1].endswith('cores') and all(vt) and pA.evaluate("[...document.querySelectorAll('.val')].every(v=>v.getAttribute('aria-hidden')==='true')"), str(vt))
+            pA.evaluate("$('cvW').value=60; $('cvW').dispatchEvent(new Event('input',{bubbles:true}))")
+            confere('e acompanham quando o valor muda', pA.evaluate("$('cvW').getAttribute('aria-valuetext')").startswith('60 '), pA.evaluate("$('cvW').getAttribute('aria-valuetext')"))
+            confere('erros são anunciados na hora (role=alert)', pA.evaluate("[$('err').getAttribute('role'), $('pickErr').getAttribute('role')]") == ['alert', 'alert'])
+            confere('Ajustar, Montar e o gráfico são regiões com título', pA.evaluate("['pnlAjustar','pnlMontar','rightCol'].map(id=>{ const e=$(id), h=$(e.getAttribute('aria-labelledby')); return e.getAttribute('role')==='region' && h && h.tagName==='H2' && h.textContent.trim(); })") == ['Ajustar', 'Montar', 'Gráfico'])
+            pA.click('#goMontar'); pA.wait_for_timeout(600)
+            # na lista de ordem a seta troca a ordem (e a etapa acompanha a mesma cor): o que conta é continuar na mesma cor
+            cor = pA.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true); S.step=1; renderAll(); $('sortBy').focus(); S.order[0]")
+            pA.keyboard.press('ArrowRight'); pA.wait_for_timeout(100)
+            na_lista = 1 if pA.evaluate("$('sortBy')===document.activeElement && S.order[S.step-1]") == cor else pA.evaluate('S.step')
+            pA.evaluate("$('sortBy').value='auto'; $('sortBy').dispatchEvent(new Event('change')); S.step=1; renderAll()")
+            pA.evaluate("document.activeElement.blur()")
+            pA.keyboard.press('Alt+ArrowRight'); pA.wait_for_timeout(100)
+            com_alt = pA.evaluate('S.step')
+            pA.evaluate("askNewImage(null)"); pA.wait_for_timeout(100)
+            pA.evaluate("document.activeElement.blur()"); pA.keyboard.press('ArrowRight'); pA.wait_for_timeout(100)
+            com_janela = pA.evaluate('[S.step, !$("newPick").hidden]')
+            pA.keyboard.press('Escape'); pA.wait_for_timeout(200)
+            pA.evaluate("document.activeElement.blur()"); pA.keyboard.press('ArrowRight'); pA.wait_for_timeout(100)
+            livre = pA.evaluate('S.step')
+            confere('← e → trocam de etapa só fora de campos, sem Alt/Ctrl/Shift e sem janela aberta',
+                    [na_lista, com_alt, com_janela, livre] == [1, 1, [1, True], 2], str([na_lista, com_alt, com_janela, livre]))
+            pA.focus('#cv'); pA.keyboard.press('Tab')
+            txt = pA.evaluate("[document.activeElement.id, getComputedStyle(document.activeElement).width]")
+            pA.keyboard.press('Enter'); pA.wait_for_timeout(300)
+            confere('depois do gráfico, um Tab mostra o botão "Ver o gráfico em texto", que abre e leva até o texto',
+                    txt[0] == 'cvTxt' and txt[1] != '1px' and focado(pA) == 'rowsView' and not pA.evaluate("$('rowsView').hidden"), f'{txt} -> {focado(pA)}')
+            pA.evaluate("toast('Aviso de teste')"); pA.wait_for_timeout(100)
+            fala = pA.evaluate("[$('toastLive').textContent, $('toast').getAttribute('role'), $('toastLive').closest('[inert]')===null]")
+            confere('o aviso é falado por uma região que fica sempre na página', fala == ['Aviso de teste', None, True], str(fala))
+            pA.evaluate("toast('Aviso que espera', null, null, 300)"); pA.hover('#toastT'); pA.wait_for_timeout(700)
+            parado = pA.evaluate("!$('toast').hidden")
+            pA.mouse.move(5, 600); pA.wait_for_timeout(700)
+            confere('o aviso não some com o mouse em cima (e some depois que ele sai)', parado and pA.evaluate("$('toast').hidden"))
+            pA.evaluate("setTimeout(()=>{ throw new Error('erro de teste') }); setTimeout(()=>Promise.reject(new Error('outro')))"); pA.wait_for_timeout(300)
+            confere('um erro inesperado avisa (uma vez só) que o progresso está guardado',
+                    not pA.evaluate("$('toast').hidden") and 'progresso foi guardado' in pA.evaluate("$('toastT').textContent"), pA.evaluate("$('toastT').textContent"))
+            pA.evaluate("document.documentElement.style.fontSize='20px'")
+            fonte = pA.evaluate("[getComputedStyle($('sCm')).fontSize, getComputedStyle(document.querySelector('.legend')).fontSize]")
+            pA.evaluate("document.documentElement.style.fontSize=''")
+            confere('o tamanho das letras acompanha a letra padrão do navegador (rem)', fonte == ['22.5px', '16.25px'], str(fonte))
+            confere('números de cima e legenda são listas de verdade (dl, ul)', pA.evaluate("[document.querySelector('.stats').tagName, document.querySelector('.legend').tagName]") == ['DL', 'UL'])
+            ctxA.close()
+            ctxB, pB, errosB = nova_pagina(nav, **navegador.celular())
+            pB.locator('.excard').nth(1).click(); navegador.esperar(pB, "scr()==='ajustar'"); pB.click('#goMontar'); pB.wait_for_timeout(600)
+            fechada = pB.evaluate("[$('mMenu').getAttribute('aria-expanded'), $('mLab').getAttribute('aria-expanded'), $('mbar').getAttribute('role')]")
+            pB.click('#mMenu'); pB.wait_for_timeout(300)
+            aberta = pB.evaluate("[$('mMenu').getAttribute('aria-expanded'), $('mLab').getAttribute('aria-expanded')]")
+            confere('no celular, o ☰ diz se a gaveta está aberta; a barra de baixo é um grupo', fechada == ['false', 'false', 'group'] and aberta == ['true', 'true'], f'{fechada} {aberta}')
+            ctxB.close()
+
         with secao('Rótulos e nomes'):
             tela(pg, 'ajustar'); pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
             sem_nome = pg.evaluate("""[...document.querySelectorAll('input:not([type=file]),select')].filter(e=>e.offsetParent && !(e.labels&&e.labels.length) && !e.getAttribute('aria-label') && !e.getAttribute('aria-labelledby')).map(e=>e.id)""")
@@ -675,6 +731,11 @@ def main():
                     str(p8.evaluate(SOBRA_PT))[:200])
             p8.reload(); p8.wait_for_timeout(500)
             confere('a escolha fica guardada', p8.evaluate("document.documentElement.lang") == 'en')
+            nomes = p8.evaluate("""(()=>{ const out=new Set(); for(let r=0;r<256;r+=17) for(let g=0;g<256;g+=17) for(let b=0;b<256;b+=17){
+                const n=colorName([r,g,b]); for(const suf of ['', ' mais claro', ' médio', ' mais escuro', ' 2']) out.add(colorLabel(n+suf)); }
+                return [...out]; })()""")
+            pt_cor = [n for n in nomes if p8.evaluate("t => /[ãõçáéíóúâêôà]|\\b(mais|claro|escuro|médio|acinzentado|vivo|de|cinza|preto|branco|vermelho|azul|verde|amarelo|rosa|roxo|marrom|laranja)\\b/i.test(t)", n)]
+            confere('nomes de cor em inglês para qualquer cor, com todos os modificadores', not pt_cor and len(nomes) > 50, f'{len(nomes)} nomes; em português: {pt_cor[:6]}')
             confere('nenhum erro na página', not erros8, '; '.join(erros8)[:120])
             ctx8.close()
 
@@ -725,8 +786,18 @@ def main():
             esperado = ['icons/apple-touch-icon.png', 'icons/favicon-32.png', 'icons/icon-192.png', 'icons/icon-512.png', 'icons/icon-maskable-512.png',
                         'index.html', 'manifest.json', 'screenshots/previa.png', 'sw.js']
             confere('a publicação leva só os arquivos do app (sem testes, automação ou README)', arquivos == esperado, str(arquivos))
+            pagina = (PASTA_APP / 'index.html').read_text(encoding='utf-8')
+            dic = json.loads(re.search(r'^const EN = (\{.*\});$', pagina, re.M).group(1))
+            sem_traducao = set()
+            for bloco in re.findall(r'<script>(.*?)</script>', pagina, re.S):
+                for m in re.finditer(r"\btt\(\s*(?:'((?:[^'\\]|\\.)*)'|\"((?:[^\"\\]|\\.)*)\"|`((?:[^`\\$]|\\.)*)`)\s*[,)]", bloco):
+                    if '//' in bloco[bloco.rfind('\n', 0, m.start()) + 1:m.start()]: continue  # exemplo dentro de comentário
+                    k = next(g for g in m.groups() if g is not None)
+                    if k not in dic: sem_traducao.add(k)
+            confere('todo texto escrito direto no código (tt("...")) tem tradução em inglês', not sem_traducao, '; '.join(sorted(sem_traducao))[:200])
             quebrado = pathlib.Path(tempfile.mkdtemp(prefix='pixelart-quebrado-'))
-            (quebrado / 'index.html').write_text((PASTA_APP / 'index.html').read_text(encoding='utf-8').replace('</script>', '/* mexido depois do carimbo */</script>', 1), encoding='utf-8')
+            original = (PASTA_APP / 'index.html').read_text(encoding='utf-8'); i = original.rindex('</script>')  # o script do app é o último
+            (quebrado / 'index.html').write_text(original[:i] + '/* mexido depois do carimbo */' + original[i:], encoding='utf-8')
             ctx6 = nav.new_context(locale='pt-BR'); p6 = ctx6.new_page(); p6.goto((quebrado / 'index.html').as_uri()); p6.wait_for_timeout(3200)
             confere('se o app não consegue começar, aparece um aviso dizendo o que fazer (em vez de página parada)',
                     p6.evaluate("getComputedStyle($$aviso=document.getElementById('semApp')).visibility") == 'visible' if False else
@@ -738,8 +809,8 @@ def main():
         with secao('Política de segurança e carimbo da publicação'):
             ctx4, p4, erros4 = nova_pagina(nav)
             tem = p4.evaluate("!!document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]')")
-            p4.evaluate("""document.body.insertAdjacentHTML('beforeend', '<img src=x onerror="window.__xss=1">');
-                const sc=document.createElement('script'); sc.textContent='window.__xss2=1'; document.body.appendChild(sc);""")
+            p4.evaluate("""try{ document.body.insertAdjacentHTML('beforeend', '<img src=x onerror="window.__xss=1">'); }catch(e){ /* Trusted Types: recusado antes de entrar */ }
+                try{ const sc=document.createElement('script'); sc.textContent='window.__xss2=1'; document.body.appendChild(sc); }catch(e){ /* idem */ }""")
             p4.wait_for_timeout(400)
             confere('código injetado na página não roda (nem atributo onerror, nem <script> novo)',
                     tem and p4.evaluate("[window.__xss, window.__xss2]") == [None, None] and len(p4.evaluate('window.__csp')) >= 2)
@@ -748,6 +819,9 @@ def main():
                 await new Promise(r=>setTimeout(r,100)); const c=getComputedStyle(d); return [c.color, c.backgroundColor]; })()""")
             confere('estilo injetado também não pega (nem atributo style, nem <style> novo): a política não tem mais unsafe-inline',
                     estilo[0] != 'rgb(255, 0, 0)' and estilo[1] != 'rgb(0, 255, 0)' and "unsafe-inline" not in p4.evaluate("document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]').content"), str(estilo))
+            tt_ = p4.evaluate("""(()=>{ if(!window.trustedTypes) return 'sem'; try{ document.createElement('div').innerHTML='<b>x</b>'; return 'aceitou'; }catch(e){ return 'recusou'; } })()""")
+            confere('HTML em texto puro é recusado pelo próprio navegador (Trusted Types), onde ele sabe fazer isso',
+                    tt_ in ('recusou', 'sem') and "require-trusted-types-for 'script'" in p4.evaluate("document.querySelector('meta[http-equiv=\"Content-Security-Policy\"]').content"), tt_)
             molde = p4.evaluate("""(()=>{ let jogou=false; try{ setHTML(document.createElement('div'), '<b>x</b>'); }catch(e){ jogou=e instanceof TypeError; }
                 return [jogou, h`<i>${'<img src=x onerror=alert(1)>'}</i>`.s, h`${[h`<b>${'&'}</b>`, '<']}`.s]; })()""")
             confere('HTML do código só entra pelo molde: texto solto é recusado e tudo é escapado por padrão',

@@ -108,7 +108,11 @@ The security policy (only the app's own code and styles run) is added by the sta
 | The double-click `PIXEL_ART.html` (on the *Releases* page) | Yes, stamped when it was built. |
 | This repository's `index.html`, opened directly | No, on purpose: it's the file you edit (the fingerprint has to be computed on what goes live). |
 
-In all three, text that comes from outside (project name, color name, imported file) goes through the same escaping before becoming HTML; the policy is a second layer. To build a stamped double-click copy from the repository: `python .github/carimbar.py . --site my-copy` and open `my-copy/index.html`.
+In all three, text that comes from outside (project name, color name, imported file) goes through the same escaping before becoming HTML; the policy is a second layer. In the stamped copies the policy also turns on *Trusted Types*: the browser itself refuses any HTML written as plain text, except through the app's single policy, which only the escaping helper uses. To build a stamped double-click copy from the repository: `python .github/carimbar.py . --site my-copy` and open `my-copy/index.html`.
+
+### Why the double-click file is not the same as `index.html`
+
+Both come from the same source, but the double-click `PIXEL_ART.html` leaves out, on purpose, what only works on a website: the *Install* button, the offline helper (`sw.js`) and the links to the manifest and icons. Opened from a file, those parts would do nothing or show errors. Everything else (reading images, building, saving projects, both languages) is identical.
 
 ### To do
 

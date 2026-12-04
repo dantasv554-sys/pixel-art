@@ -51,6 +51,8 @@ def politica(pagina):
         "worker-src 'self'",                         # o ajudante offline (sw.js)
         "manifest-src 'self'",
         "object-src 'none'", "base-uri 'none'", "form-action 'none'",
+        "require-trusted-types-for 'script'",       # HTML em texto puro é recusado pelo navegador...
+        'trusted-types pixelart',                    # ...a não ser pela única política, que só o setHTML usa
     ])
 
 
