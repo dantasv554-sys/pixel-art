@@ -98,7 +98,11 @@ A política de segurança (só roda o código e o estilo do próprio app) é col
 | O `PIXEL_ART.html` de dois cliques (na página de versões, *Releases*) | Sim, carimbado na montagem. |
 | O `index.html` deste repositório, aberto direto | Não, de propósito: é o arquivo que você edita (a impressão digital tem que ser calculada sobre o que vai ao ar). |
 
-Nas três, o texto que vem de fora (nome de projeto, nome de cor, arquivo importado) passa pelo mesmo escape antes de virar HTML; a política é uma segunda camada. Pra gerar uma cópia de dois cliques carimbada a partir do repositório: `python .github/carimbar.py . --site minha-copia` e abra `minha-copia/index.html`.
+Nas três, o texto que vem de fora (nome de projeto, nome de cor, arquivo importado) passa pelo mesmo escape antes de virar HTML; a política é uma segunda camada. Nas cópias carimbadas a política também liga os *Trusted Types*: o próprio navegador recusa qualquer HTML escrito como texto puro, a não ser pela única política do app, que só a função de escape usa. Pra gerar uma cópia de dois cliques carimbada a partir do repositório: `python .github/carimbar.py . --site minha-copia` e abra `minha-copia/index.html`.
+
+### Por que o arquivo de dois cliques não é igual ao `index.html`
+
+Os dois saem do mesmo código, mas o `PIXEL_ART.html` de dois cliques deixa de fora, de propósito, o que só funciona num site: o botão *Instalar*, o ajudante offline (`sw.js`) e os links pro manifesto e pros ícones. Aberto como arquivo, essas partes não fariam nada ou mostrariam erro. Todo o resto (ler imagens, montar, guardar projetos, os dois idiomas) é igual.
 
 ### Pendências
 
