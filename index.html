@@ -67,6 +67,7 @@ h1{font-family:var(--display);font-weight:700;font-size:1.25rem;margin:0;letter-
 @keyframes semapp{to{visibility:visible}}
 /* e o resto da página, que sem o app não funciona, some junto (mesmo atraso; se o app começa, o aviso sai e nada disso vale) */
 #semApp ~ *{animation:semappFundo 0s 2.5s forwards} @keyframes semappFundo{to{visibility:hidden}}
+input[type=checkbox]{width:1.125rem;height:1.125rem;margin:3px}
 .sr{position:absolute;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
 .btn[disabled]{opacity:.45;cursor:default}
 main{display:grid;grid-template-columns:330px 1fr;gap:16px;padding:16px;align-items:start}
@@ -199,7 +200,7 @@ select.btn{max-width:100%;min-width:0}
 .grp>.opts{padding-bottom:14px}
 .grp[hidden]{display:none}
 /* ? de ajuda */
-.hlp{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;border:1px solid var(--ctl);background:var(--bg);color:var(--muted);font:700 .75rem/1 var(--body);cursor:help;padding:0;flex:none}
+.hlp{display:inline-flex;align-items:center;justify-content:center;width:1.5rem;height:1.5rem;border-radius:50%;border:1px solid var(--ctl);background:var(--bg);color:var(--muted);font:700 .75rem/1 var(--body);cursor:help;padding:0;flex:none}
 .hlp:hover,.hlp:focus-visible,.hlp[aria-expanded="true"]{border-color:var(--accent);color:var(--accent)}
 #tip{position:fixed;z-index:80;width:min(300px,calc(100vw - 16px));background:var(--panel);color:var(--ink);border:1px solid var(--line);border-radius:12px;padding:10px 12px;box-shadow:0 10px 30px rgba(0,0,0,.25);font-size:.875rem;line-height:1.4}
 #tip[hidden]{display:none}
@@ -1785,8 +1786,10 @@ function h(partes,...vals){
 // aceita o ajudante offline, sw.js.)
 const TT = (()=>{ try{ return window.trustedTypes ? trustedTypes.createPolicy('pixelart', {createHTML:s=>s,
   createScriptURL:u=>{ if(u!=='sw.js') throw new TypeError('endereço de script recusado'); return u; }}) : null; }catch(e){ return null; } })();
-// Mensagens de erro: a página só mostra; quem guarda o texto é S.err (ler a página pra decidir era frágil).
-const ERRO = { get t(){ return S.err||''; }, set t(m){ S.err=m||''; $('err').textContent=S.err; } };
+// Mensagens de erro: a página só mostra; quem guarda o texto é errTxt (ler a página pra decidir era frágil).
+// Fica fora do S de propósito: a leitura que falha devolve o S de antes, e o erro tem que sobreviver a isso.
+let errTxt='';
+const ERRO = { get t(){ return errTxt; }, set t(m){ errTxt=m||''; $('err').textContent=errTxt; } };
 const PICK = { set t(m){ $('pickErr').textContent=m||''; } };
 function setHTML(el,v){ if(!(v instanceof Html)) throw new TypeError('setHTML só aceita h`...`'); el.innerHTML = TT ? TT.createHTML(v.s) : v.s; }
 function hex([r,g,b]){return '#'+[r,g,b].map(v=>v.toString(16).padStart(2,'0')).join('')}
