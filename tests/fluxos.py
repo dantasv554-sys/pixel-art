@@ -391,6 +391,88 @@ def main():
             confere('o tamanho das letras acompanha a letra padrão do navegador (rem)', fonte == ['22.5px', '16.25px'], str(fonte))
             confere('números de cima e legenda são listas de verdade (dl, ul)', pA.evaluate("[document.querySelector('.stats').tagName, document.querySelector('.legend').tagName]") == ['DL', 'UL'])
             ctxA.close()
+
+        with secao('Réplica da auditoria: letra grande, erros, ajuda e o que o navegador expõe'):
+            # letra a 200%: nada passa da largura da tela, no computador e no celular
+            estouro = []
+            for nome_tela, kw in (('computador', {}), ('celular 412', navegador.celular()), ('celular 320', dict(navegador.celular(), viewport={'width': 320, 'height': 700}))):
+                ctxG, pG, _ = nova_pagina(nav, **kw)
+                pG.evaluate("document.documentElement.style.fontSize='32px'")
+                for t in ('escolher', 'ajustar', 'montar'):
+                    if t == 'ajustar': pG.locator('.excard').nth(0).click(); navegador.esperar(pG, "scr()==='ajustar'"); pG.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
+                    if t == 'montar': pG.evaluate("go('montar')"); pG.wait_for_timeout(300)
+                    l = pG.evaluate("[document.documentElement.scrollWidth, document.documentElement.clientWidth]")
+                    if l[0] > l[1]: estouro.append(f'{nome_tela}/{t}: {l[0]} > {l[1]}')
+                ctxG.close()
+            confere('com a letra a 200%, nenhuma tela fica mais larga que o aparelho', not estouro, '; '.join(estouro))
+            ctxC, pC, errosC = nova_pagina(nav)
+            pC.locator('.excard').nth(0).click(); navegador.esperar(pC, "scr()==='ajustar'")
+            pC.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
+            ordem = pC.evaluate("""[...document.querySelectorAll('.lbl')].filter(l=>l.querySelector('.hlp') && l.querySelector('input:not([type=checkbox]),select'))
+                .map(l=>{ const f=[...l.querySelectorAll('button.hlp, input:not([type=checkbox]), select')]; return f[f.length-1].classList.contains('hlp'); })""")
+            confere('o "?" vem depois do controle (o Tab segue rótulo, campo, ajuda)', len(ordem) >= 8 and all(ordem), str(ordem))
+            pC.focus('button.hlp[data-h=juntar]'); pC.keyboard.press('Enter'); pC.wait_for_timeout(150)
+            ajuda = pC.evaluate("[$('tip').getAttribute('role'), $('toastLive').textContent]")
+            pC.keyboard.press('Escape')
+            confere('a ajuda aberta pelo teclado é falada (e o balão não finge ser "tooltip")', ajuda[0] is None and ajuda[1].startswith('Juntar cores'), str(ajuda)[:120])
+            borda = pC.evaluate("""(()=>{ const L=c=>{ const v=c.match(/\\d+/g).slice(0,3).map(x=>{ x/=255; return x<=.03928?x/12.92:((x+.055)/1.055)**2.4; }); return .2126*v[0]+.7152*v[1]+.0722*v[2]; };
+                const b=L(getComputedStyle(document.querySelector('.btn')).borderTopColor), f=L(getComputedStyle(document.querySelector('.card')).backgroundColor);
+                return (Math.max(b,f)+.05)/(Math.min(b,f)+.05); })()""")
+            confere('a borda dos botões tem contraste de pelo menos 3:1 com o fundo', borda >= 3, f'{borda:.2f}:1')
+            pC.evaluate("go('escolher'); PICK.t='Imagem com defeito de teste.'; toast('⚠️ Imagem com defeito de teste.')"); pC.wait_for_timeout(120)
+            confere('um erro que já está no alerta não é falado de novo pelo aviso', 'defeito de teste' not in pC.evaluate("$('toastLive').textContent"), pC.evaluate("$('toastLive').textContent")[:80])
+            pC.evaluate("PICK.t=''; go('montar')"); pC.wait_for_timeout(300)
+            pC.evaluate("DB.lastErr='QuotaExceededError'; setTimeout(()=>{ throw new Error('erro de teste') })"); pC.wait_for_timeout(300)
+            aviso = pC.evaluate("[$('toastT').textContent, $('toastB').hidden ? '' : $('toastB').textContent]")
+            confere('se não dá pra guardar, o aviso de erro não diz "guardado": pede pra salvar em arquivo, com o botão',
+                    'não está deixando guardar' in aviso[0] and 'guardado;' not in aviso[0] and aviso[1] == 'Salvar em arquivo', str(aviso))
+            pC.evaluate("DB.lastErr=null; S.step=S.order.length-1; renderAll()"); pC.click('#next'); pC.wait_for_timeout(900)
+            nome = pC.evaluate("[$($('done').getAttribute('aria-labelledby')).textContent, $('done').getAttribute('aria-describedby')]")
+            confere('o card de parabéns tem nome curto; o título de piada vem como descrição', nome == ['Parabéns! Peça completa.', 'doneTitle'], str(nome))
+            pC.keyboard.press('Escape'); pC.wait_for_timeout(200)
+            # o que o próprio navegador calcula pra leitores de tela (árvore de acessibilidade), não só os atributos
+            if navegador.NAVEGADOR == 'chromium':
+                cdp = ctxC.new_cdp_session(pC)
+                def ax(sel):
+                    raiz = cdp.send('DOM.getDocument', {'depth': 0})['root']['nodeId']
+                    no = cdp.send('DOM.querySelector', {'nodeId': raiz, 'selector': sel})['nodeId']
+                    n = cdp.send('Accessibility.getPartialAXTree', {'nodeId': no, 'fetchRelatives': False})['nodes'][0]
+                    return [n.get('role', {}).get('value'), n.get('name', {}).get('value')]
+                tela(pC, 'ajustar'); pC.evaluate("$('cmp').checked=true; $('cmp').dispatchEvent(new Event('change'))"); pC.wait_for_timeout(200)
+                arv = {sel: ax(sel) for sel in ('#tol', '#cmpPos', '#zoom', '#err', '#pnlAjustar')}
+                tela(pC, 'montar'); arv['#cvTxt'] = ax('#cvTxt')
+                pC.evaluate("S.step=S.order.length-1; renderAll()"); pC.click('#next'); pC.wait_for_timeout(900)
+                arv['#done'] = ax('#done')
+                pC.keyboard.press('Escape')
+                # (o valor falado, aria-valuetext, não aparece nessa árvore nem num controle de teste: só um leitor de tela de verdade confirma)
+                esperado = {'#tol': ['slider', 'Juntar cores'], '#cmpPos': ['slider', 'Divisória da comparação'], '#zoom': ['slider', 'Zoom'],
+                            '#err': ['alert', None], '#pnlAjustar': ['region', 'Ajustar'], '#done': ['dialog', 'Parabéns! Peça completa.'], '#cvTxt': ['button', 'Ver o gráfico em texto']}
+                ruins = [f'{k}: {arv[k]}' for k, (papel, nm) in esperado.items() if arv[k][0] != papel or (nm is not None and arv[k][1] != nm)]
+                confere('a árvore de acessibilidade calculada pelo navegador mostra o papel e o nome esperados', not ruins, '; '.join(ruins)[:300])
+            # verificador independente (axe-core), quando instalado (no GitHub ele é instalado pelo fluxo de testes)
+            axe = os.environ.get('AXE_JS')
+            if axe and navegador.NAVEGADOR == 'chromium':
+                codigo_axe = pathlib.Path(axe).read_text(encoding='utf-8')
+                ctxX, pX, _ = nova_pagina(nav, bypass_csp=True)
+                achados = {}
+                def roda_axe(onde):
+                    pX.evaluate(codigo_axe + ';0')
+                    res = pX.evaluate("""(async()=>{ const r=await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}});
+                        return r.violations.map(v=>[v.id, v.impact, v.nodes.length, v.nodes.slice(0,3).map(n=>n.target.join(' ')).join(' | ')]); })()""")
+                    for v in res: achados.setdefault(v[0], []).append(f'{onde}: {v[1]}, {v[2]}× ({v[3]})')
+                roda_axe('Escolher')
+                pX.locator('.excard').nth(0).click(); navegador.esperar(pX, "scr()==='ajustar'"); pX.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
+                roda_axe('Ajustar')
+                pX.evaluate("go('montar')"); pX.wait_for_timeout(300); pX.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
+                roda_axe('Montar')
+                pX.evaluate("S.step=S.order.length-1; renderAll()"); pX.click('#next'); pX.wait_for_timeout(900)
+                roda_axe('Parabéns')
+                ctxX.close()
+                for k, v in achados.items(): print(f'    axe {k}: ' + ' / '.join(v)[:400])
+                confere('o axe-core (verificador independente, WCAG 2.2 A/AA) não acha nenhuma violação nas telas e no card de parabéns', not achados, ', '.join(achados))
+            else:
+                print('    (axe-core não instalado aqui: essa conferência roda no GitHub)')
+            ctxC.close()
             ctxB, pB, errosB = nova_pagina(nav, **navegador.celular())
             pB.locator('.excard').nth(1).click(); navegador.esperar(pB, "scr()==='ajustar'"); pB.click('#goMontar'); pB.wait_for_timeout(600)
             fechada = pB.evaluate("[$('mMenu').getAttribute('aria-expanded'), $('mLab').getAttribute('aria-expanded'), $('mbar').getAttribute('role')]")
@@ -805,6 +887,10 @@ def main():
             confere('e a página parada embaixo dele some (só o aviso fica), enquanto no app que começou nada some',
                     p6.evaluate("getComputedStyle(document.querySelector('main')).visibility") == 'hidden' and pg.evaluate("getComputedStyle(document.querySelector('main')).visibility") == 'visible')
             ctx6.close()
+            ctx7 = nav.new_context(locale='en-US'); p7 = ctx7.new_page(); p7.goto((quebrado / 'index.html').as_uri()); p7.wait_for_timeout(3200)
+            confere('com o navegador em inglês também (a página escondida pra trocar o idioma não esconde o aviso)',
+                    p7.evaluate("(()=>{ const a=document.getElementById('semApp'); return !!a && getComputedStyle(a).visibility==='visible' && getComputedStyle(document.querySelector('main')).visibility==='hidden'; })()"))
+            ctx7.close()
 
         with secao('Política de segurança e carimbo da publicação'):
             ctx4, p4, erros4 = nova_pagina(nav)
@@ -847,8 +933,9 @@ def main():
             carimbo.carimbar(pub, versao='abc123def456', endereco='https://alguem.github.io/pixel-art')
             carimbo.carimbar(pub, versao='abc123def456', endereco='https://alguem.github.io/pixel-art')  # de novo: não duplica nada
             pag = (pub / 'index.html').read_text(encoding='utf-8')
-            confere('a publicação ganha a prévia de link com endereço completo e a versão do ajudante offline',
+            confere('a publicação ganha a prévia de link com endereço completo, o endereço oficial (canonical) e a versão do ajudante offline',
                     pag.count('Content-Security-Policy') == 1 and pag.count('og:image" content="https://alguem.github.io/pixel-art/screenshots/previa.png"') == 1
+                    and pag.count('<link rel="canonical" href="https://alguem.github.io/pixel-art/">') == 1
                     and "const VERSAO = PREFIXO + 'abc123def456';" in (pub / 'sw.js').read_text(encoding='utf-8'))
             # arquivo salvo no Windows (quebra de linha \r\n): a impressão digital tem que bater do mesmo jeito
             crlf = pathlib.Path(tempfile.mkdtemp(prefix='pixelart-crlf-'))

@@ -27,10 +27,14 @@ jobs:
         run: |
           pip install -r tests/requisitos.txt
           python -m playwright install --with-deps chromium
+      - name: Verificador independente de acessibilidade (axe-core, versão exata)
+        run: npm install --no-save --no-package-lock --ignore-scripts --prefix "$RUNNER_TEMP/axe" axe-core@4.10.2
       - name: Leitura das imagens de teste
         run: python tests/regressao.py
       - name: Fluxos do app
         run: python tests/fluxos.py
+        env:
+          AXE_JS: ${{ runner.temp }}/axe/node_modules/axe-core/axe.min.js
 
   # Os mesmos testes no Firefox e no Safari (WebKit). Por enquanto só avisam: um problema aqui aparece no envio,
   # mas não impede a publicação. Quando eles estiverem passando com folga, crie a variável do repositório
