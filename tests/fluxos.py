@@ -411,6 +411,12 @@ def main():
             ordem = pC.evaluate("""[...document.querySelectorAll('.lbl')].filter(l=>l.querySelector('.hlp') && l.querySelector('input:not([type=checkbox]),select'))
                 .map(l=>{ const f=[...l.querySelectorAll('button.hlp, input:not([type=checkbox]), select')]; return f[f.length-1].classList.contains('hlp'); })""")
             confere('o "?" vem depois do controle (o Tab segue rótulo, campo, ajuda)', len(ordem) >= 8 and all(ordem), str(ordem))
+            pC.evaluate("window.scrollTo(0,0); document.activeElement.blur()"); escondidos = []
+            for _ in range(45):
+                pC.keyboard.press('Tab'); pC.wait_for_timeout(20)
+                e = pC.evaluate("(()=>{ const a=document.activeElement; if(!a||a===document.body||a.id==='goMontar') return null; const r=a.getBoundingClientRect(), g=$('goMontar').getBoundingClientRect(); return (r.bottom>g.top+1 && r.top<g.bottom && r.right>g.left && r.left<g.right) ? (a.id||a.dataset.h||a.tagName) : null; })()")
+                if e: escondidos.append(e)
+            confere('andando com o Tab, nenhum foco fica escondido atrás do "Começar a montar" preso embaixo', not escondidos, ', '.join(escondidos))
             pC.focus('button.hlp[data-h=juntar]'); pC.keyboard.press('Enter'); pC.wait_for_timeout(150)
             ajuda = pC.evaluate("[$('tip').getAttribute('role'), $('toastLive').textContent]")
             pC.keyboard.press('Escape')
@@ -422,7 +428,7 @@ def main():
             pC.evaluate("go('escolher'); PICK.t='Imagem com defeito de teste.'; toast('⚠️ Imagem com defeito de teste.')"); pC.wait_for_timeout(120)
             confere('um erro que já está no alerta não é falado de novo pelo aviso', 'defeito de teste' not in pC.evaluate("$('toastLive').textContent"), pC.evaluate("$('toastLive').textContent")[:80])
             pC.evaluate("PICK.t=''; go('montar')"); pC.wait_for_timeout(300)
-            pC.evaluate("DB.lastErr='QuotaExceededError'; setTimeout(()=>{ throw new Error('erro de teste') })"); pC.wait_for_timeout(300)
+            pC.evaluate("DB.lastErr='QuotaExceededError'; setTimeout(()=>Promise.reject(new Error('erro de teste')))"); pC.wait_for_timeout(300)
             aviso = pC.evaluate("[$('toastT').textContent, $('toastB').hidden ? '' : $('toastB').textContent]")
             confere('se não dá pra guardar, o aviso de erro não diz "guardado": pede pra salvar em arquivo, com o botão',
                     'não está deixando guardar' in aviso[0] and 'guardado;' not in aviso[0] and aviso[1] == 'Salvar em arquivo', str(aviso))
@@ -456,6 +462,8 @@ def main():
                 ctxX, pX, _ = nova_pagina(nav, bypass_csp=True)
                 achados = {}
                 def roda_axe(onde):
+                    # rolado até o fim: o botão preso embaixo fica no lugar dele, sem nada por baixo (rolando, o Tab já foi conferido acima)
+                    pX.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)"); pX.wait_for_timeout(100)
                     pX.evaluate(codigo_axe + ';0')
                     res = pX.evaluate("""(async()=>{ const r=await axe.run(document,{runOnly:{type:'tag',values:['wcag2a','wcag2aa','wcag21a','wcag21aa','wcag22aa']}});
                         return r.violations.map(v=>[v.id, v.impact, v.nodes.length, v.nodes.slice(0,3).map(n=>n.target.join(' ')).join(' | ')]); })()""")
