@@ -498,6 +498,70 @@ def main():
             confere('no celular, o ☰ diz se a gaveta está aberta; a barra de baixo é um grupo', fechada == ['false', 'false', 'group'] and aberta == ['true', 'true'], f'{fechada} {aberta}')
             ctxB.close()
 
+        with secao('Segunda auditoria: perda de trabalho e casos de borda'):
+            ctxW, pW, errosW = nova_pagina(nav)
+            pW.evaluate("store('molde-craft','contas'); applyCraft('contas')")
+            pW.locator('.excard').nth(0).click(); navegador.esperar(pW, "scr()==='ajustar'")
+            # sem trabalho feito: trocar o material não oferece desfazer
+            pW.evaluate("hideToast(); chooseCraft('pontocruz')"); pW.wait_for_timeout(400)
+            confere('sem nada editado, trocar o material não mostra aviso de perda', pW.evaluate("$('toast').hidden || $('toastB').hidden"))
+            pW.evaluate("chooseCraft('contas')"); pW.wait_for_timeout(400)
+            # com edição e etapa: refaz, avisa e o Desfazer devolve tudo
+            pW.evaluate("go('montar'); pushUndo(); S.cells[5][5]=(S.cells[5][5]+1)%S.colors.length; recount(); S.step=3; renderAll()")
+            antes = pW.evaluate("[S.cells[5][5], S.step, CRK]")
+            pW.evaluate("chooseCraft('pontocruz')"); pW.wait_for_timeout(400)
+            aviso = pW.evaluate("[$('toast').hidden, $('toastB').textContent, S.cells[5][5], S.step]")
+            pW.click('#toastB'); pW.wait_for_timeout(300)
+            depois = pW.evaluate("[S.cells[5][5], S.step, CRK, $('craftBtn').textContent.includes('Beads')]")
+            confere('trocar o material com edições e etapa avisa e o Desfazer devolve as edições, a etapa e o material',
+                    not aviso[0] and aviso[1] == 'Desfazer' and depois[:3] == antes and depois[3], f'{antes} {aviso} {depois}')
+            # nos ajustes: editar e depois mexer num controle
+            tela(pW, 'ajustar'); pW.evaluate("hideToast(); pushUndo(); S.cells[6][6]=(S.cells[6][6]+1)%S.colors.length; recount(); renderAll()")
+            ed = pW.evaluate("[S.cells[6][6], $('tol').value]")
+            pW.evaluate("$('tol').value=40; $('tol').dispatchEvent(new Event('input',{bubbles:true})); $('tol').dispatchEvent(new Event('change',{bubbles:true}))"); pW.wait_for_timeout(500)
+            pW.click('#toastB'); pW.wait_for_timeout(300)
+            confere('mexer num ajuste depois de editar também oferece Desfazer, que volta a edição e o valor do ajuste',
+                    pW.evaluate("[S.cells[6][6], $('tol').value]") == ed, str(ed))
+            confere('as edições ficam marcadas no projeto (o aviso vale também depois de recarregar)', pW.evaluate("(()=>{ const p={}; fillRecord(p); return p.edited; })()") is True)
+            # banco: projeto apagado em outra aba
+            pW.evaluate("saveProject()"); pW.wait_for_timeout(600)
+            volta = pW.evaluate("""(async()=>{ const id=S.projId; await DB.run('readwrite',st=>st.delete(id)); const vazio=await DB.get(id);
+                const ok=await saveProject(); const p=await DB.get(id); return [vazio, ok, !!p && p.id===id]; })()""")
+            confere('projeto apagado em outra aba: o banco responde "não existe" e o próximo salvamento recria o projeto', volta == [None, True, True], str(volta))
+            # material que não é nosso
+            mat = pW.evaluate("""[validateProject(Object.assign(JSON.parse(JSON.stringify((()=>{ const p={id:'p1',name:'x',created:1}; fillRecord(p); return p; })())), {craft:'toString'})).p?.craft,
+                (()=>{ const k=CRK; applyCraft('constructor'); const r=CRK; applyCraft(k); return r; })()]""")
+            confere('"toString" ou "constructor" como material viram o material padrão', mat == ['quad', 'quad'], str(mat))
+            # espaço cheio: fechar a aba pergunta
+            fecha = pW.evaluate("""(async()=>{ const put=DB.put; DB.put=async()=>null; await saveProject(); DB.put=put;
+                const e=new Event('beforeunload',{cancelable:true}); dispatchEvent(e); const r=e.defaultPrevented; await saveProject(); return r; })()""")
+            confere('com o último salvamento recusado (sem espaço), fechar a aba pede confirmação', fecha is True)
+            # foco visível no "Cor nova"
+            pW.evaluate("setEdit(true)"); pW.wait_for_timeout(200); pW.focus('#edNew')
+            contorno = pW.evaluate("getComputedStyle($('edNew').closest('label')).outlineStyle")
+            pW.evaluate("setEdit(false)")
+            confere('o "Cor nova" mostra o contorno de foco no botão (o seletor de cor em si é invisível)', contorno == 'solid', contorno)
+            # arquivo solto com uma janela aberta
+            nome = pW.evaluate("S.name")
+            pW.evaluate("openPersp()"); pW.wait_for_timeout(300)
+            pW.evaluate("""(()=>{ const c=document.createElement('canvas'); c.width=c.height=8; const u=c.toDataURL('image/png'), b=atob(u.split(',')[1]), a=new Uint8Array(b.length);
+                for(let i=0;i<b.length;i++) a[i]=b.charCodeAt(i); const dt=new DataTransfer(); dt.items.add(new File([a],'solto.png',{type:'image/png'}));
+                document.body.dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true})); })()""")
+            pW.wait_for_timeout(800)
+            solto = pW.evaluate("[S.name, $('newPick').hidden, !$('persp').hidden]")
+            pW.evaluate("$('pCancel').click()")
+            confere('imagem solta na página com "Endireitar foto" aberto é ignorada', solto == [nome, True, True], str(solto))
+            # duas leituras: vale a última pedida
+            pW.evaluate("""(async()=>{ const im=new Image(); im.src=EXAMPLES['Morango']; await im.decode(); const c=document.createElement('canvas'); c.width=c.height=2400;
+                const x=c.getContext('2d'); x.imageSmoothingEnabled=false; x.drawImage(im,0,0,2400,2400); const b=await new Promise(r=>c.toBlob(r,'image/png'));
+                hasWork=()=>false; loadFile(new File([b],'grande.png',{type:'image/png'})); readImage(EXAMPLES['Cacto'], 'Exemplo: Cacto'); })()""")
+            navegador.esperar(pW, "!S.loadingToast", 30000); pW.wait_for_timeout(4000)
+            confere('abrindo duas imagens seguidas, fica a última pedida (a mais lenta não passa por cima)', pW.evaluate("S.name") == 'Exemplo: Cacto', pW.evaluate("S.name"))
+            confere('nenhum erro na página', not errosW, '; '.join(errosW)[:150])
+            ctxW.close()
+            codigo = (PASTA_APP / 'index.html').read_text(encoding='utf-8')
+            confere('sem CSS morto do tema escolhido à mão nem de classes que ninguém usa', 'data-theme' not in codigo and '.deskonly' not in codigo and '.review' not in codigo)
+
         with secao('Rótulos e nomes'):
             tela(pg, 'ajustar'); pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
             sem_nome = pg.evaluate("""[...document.querySelectorAll('input:not([type=file]),select')].filter(e=>e.offsetParent && !(e.labels&&e.labels.length) && !e.getAttribute('aria-label') && !e.getAttribute('aria-labelledby')).map(e=>e.id)""")
