@@ -67,17 +67,19 @@ def com_politica(pagina):
 
 
 def com_previa(pagina, endereco):
-    """Prévia de link com endereço completo (og:url, og:image)."""
+    """Prévia de link com endereço completo (og:url, og:image) e o endereço oficial da página (canonical)."""
     endereco = endereco.rstrip('/') + '/'
     for prop in ('og:url', 'og:image', 'og:image:width', 'og:image:height', 'og:image:alt'):
         pagina = re.sub(r'\s*<meta property="' + re.escape(prop) + r'"[^>]*>', '', pagina)
     pagina = re.sub(r'\s*<meta name="twitter:card"[^>]*>', '', pagina)
+    pagina = re.sub(r'\s*<link rel="canonical"[^>]*>', '', pagina)
     e = html.escape(endereco, quote=True)
     tags = (f'\n<meta property="og:url" content="{e}">'
             f'\n<meta property="og:image" content="{e}screenshots/previa.png">'
             '\n<meta property="og:image:width" content="1200">\n<meta property="og:image:height" content="630">'
             '\n<meta property="og:image:alt" content="PIXEL ART: um desenho vira gráfico de quadradinhos, montado cor por cor">'
-            '\n<meta name="twitter:card" content="summary_large_image">')
+            '\n<meta name="twitter:card" content="summary_large_image">'
+            f'\n<link rel="canonical" href="{e}">')
     m = re.search(r'<meta property="og:type"[^>]*>', pagina)
     if m:
         return pagina[:m.end()] + tags + pagina[m.end():]
