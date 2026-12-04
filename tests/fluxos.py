@@ -562,6 +562,72 @@ def main():
             codigo = (PASTA_APP / 'index.html').read_text(encoding='utf-8')
             confere('sem CSS morto do tema escolhido à mão nem de classes que ninguém usa', 'data-theme' not in codigo and '.deskonly' not in codigo and '.review' not in codigo)
 
+        with secao('Reauditoria: progresso e Desfazer em cada caminho'):
+            ctxR, pR, errosR = nova_pagina(nav)
+            pR.evaluate("store('molde-craft','contas'); applyCraft('contas')")
+            pR.locator('.excard').nth(0).click(); navegador.esperar(pR, "scr()==='ajustar'")
+            # 1. voltar aos ajustes e retornar não zera a etapa
+            pR.click('#goMontar'); pR.wait_for_timeout(400); pR.click('#next'); pR.click('#next'); pR.click('#next'); pR.wait_for_timeout(200)
+            tela(pR, 'ajustar')
+            nos_ajustes = pR.evaluate("[S.step, S.order.every(ci=>stateOf(ci)==='show')]")
+            tela(pR, 'montar'); pR.evaluate("saveProject()"); pR.wait_for_timeout(500)
+            gravado = pR.evaluate("(async()=>(await DB.get(S.projId)).step)()")
+            confere('voltar aos ajustes e retornar mantém a etapa (e nos ajustes o gráfico aparece inteiro)',
+                    nos_ajustes == [3, True] and pR.evaluate('S.step') == 3 and gravado == 3, f'{nos_ajustes} {gravado}')
+            # 5. andar de etapa depois de refazer: o Desfazer deixa de valer e o aviso sai
+            pR.evaluate("chooseCraft('pontocruz')"); pR.wait_for_timeout(400)
+            oferta = pR.evaluate("!$('toast').hidden && $('toastB').textContent")
+            pR.click('#next'); pR.wait_for_timeout(200)
+            confere('andar de etapa depois de refazer tira o Desfazer (ele apagaria o trabalho novo)', oferta == 'Desfazer' and pR.evaluate("$('toast').hidden"), str(oferta))
+            pR.evaluate("chooseCraft('contas')"); pR.wait_for_timeout(300)
+            # 4. com o mouse em cima o aviso fica, e o Desfazer continua funcionando depois dos 20 s da cópia
+            tela(pR, 'ajustar'); pR.evaluate("hideToast(); pushUndo(); S.cells[4][4]=(S.cells[4][4]+1)%S.colors.length; recount(); renderAll()")
+            ed = pR.evaluate("S.cells[4][4]")
+            pR.evaluate("$('tol').value=40; $('tol').dispatchEvent(new Event('change',{bubbles:true}))"); pR.wait_for_timeout(400)
+            pR.evaluate("RB.snap=null") # o mesmo que os 20 s passarem
+            pR.click('#toastB'); pR.wait_for_timeout(300)
+            confere('o Desfazer funciona enquanto estiver na tela, mesmo depois que a cópia geral expirou', pR.evaluate("S.cells[4][4]") == ed, str(ed))
+            # 3. imagem que falha não desliga a proteção
+            pR.evaluate("hideToast(); pushUndo(); S.cells[3][3]=(S.cells[3][3]+1)%S.colors.length; recount(); renderAll()")
+            # (a leitura é forçada a recusar, como faz com uma imagem que não dá gráfico)
+            pR.evaluate("""(()=>{ const c=document.createElement('canvas'); c.width=c.height=40; const bi=buildInner; buildInner=()=>false;
+                try{ fromSource(c, 40, 40, 'recusada.png'); } finally{ buildInner=bi; } })()""")
+            pR.wait_for_timeout(300)
+            falhou = pR.evaluate("[S.name.startsWith('Exemplo'), S.edited]")
+            pR.evaluate("$('tol').value=20; $('tol').dispatchEvent(new Event('change',{bubbles:true}))"); pR.wait_for_timeout(400)
+            confere('depois de uma imagem que não abriu, as edições continuam protegidas pelo Desfazer',
+                    falhou == [True, True] and pR.evaluate("!$('toast').hidden && $('toastB').textContent") == 'Desfazer', str(falhou))
+            pR.click('#toastB'); pR.wait_for_timeout(300)
+            # 2. Endireitar e Foto original oferecem Desfazer
+            pR.evaluate("""(async()=>{ const im=new Image(); im.src=EXAMPLES['Morango']; await im.decode(); const c=document.createElement('canvas'); c.width=c.height=320;
+                const x=c.getContext('2d'); x.imageSmoothingEnabled=false; x.drawImage(im,0,0,320,320); fromSource(c,320,320,'grande.png'); })()""")
+            navegador.esperar(pR, "S.name==='grande.png'")
+            pR.evaluate("hideToast(); pushUndo(); S.cells[5][5]=(S.cells[5][5]+1)%S.colors.length; recount(); renderAll()"); ed2 = pR.evaluate("S.cells[5][5]")
+            pR.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)"); pR.click('#perspBtn'); pR.wait_for_timeout(300)
+            pR.evaluate('PP.pts=[[4,4],[316,4],[316,316],[4,316]]; drawPersp()'); pR.click('#pGo'); pR.wait_for_timeout(800)
+            endireitou = pR.evaluate("[!!S.rawOrig, !$('toast').hidden && $('toastB').textContent]")
+            pR.click('#toastB'); pR.wait_for_timeout(300)
+            voltou = pR.evaluate("[S.cells[5][5], !!S.rawOrig, $('perspUndo').hidden]")
+            confere('"Endireitar" com edições oferece Desfazer, que volta as edições e a imagem de antes',
+                    endireitou == [True, 'Desfazer'] and voltou == [ed2, False, True], f'{endireitou} {voltou}')
+            pR.click('#perspBtn'); pR.wait_for_timeout(300); pR.evaluate('PP.pts=[[4,4],[316,4],[316,316],[4,316]]; drawPersp()'); pR.click('#pGo'); pR.wait_for_timeout(800)
+            pR.evaluate("hideToast(); pushUndo(); S.cells[6][6]=(S.cells[6][6]+1)%S.colors.length; recount(); renderAll()"); ed3 = pR.evaluate("S.cells[6][6]")
+            pR.click('#perspUndo'); pR.wait_for_timeout(800)
+            oferta2 = pR.evaluate("!$('toast').hidden && $('toastB').textContent"); pR.click('#toastB'); pR.wait_for_timeout(300)
+            confere('"Foto original" com edições também oferece Desfazer, e o botão volta a aparecer',
+                    oferta2 == 'Desfazer' and pR.evaluate("[S.cells[6][6], !!S.rawOrig, $('perspUndo').hidden, S.srcDirty]") == [ed3, True, False, True], str(oferta2))
+            # 6. projeto pedido e depois uma imagem: vale a imagem, e o "Lendo a imagem…" não fica preso
+            pR.evaluate("saveProject()"); pR.wait_for_timeout(500)
+            corrida = pR.evaluate("""(async()=>{ const id=S.projId; const get=DB.get.bind(DB); DB.get=async k=>{ await new Promise(r=>setTimeout(r,600)); return get(k); };
+                const pr=openProject(id,'montar'); readImage(EXAMPLES['Cacto'], 'Exemplo: Cacto'); await pr; DB.get=get; await new Promise(r=>setTimeout(r,800));
+                return [S.name, !!S.loadingToast]; })()""")
+            confere('um projeto lento não passa por cima de uma imagem pedida depois', corrida == ['Exemplo: Cacto', False], str(corrida))
+            corrida2 = pR.evaluate("""(async()=>{ showLoading(); const f=new File([JSON.stringify({app:'x'})],'p.pixelart.json',{type:'application/json'}); await importProjectFile(f);
+                return !!S.loadingToast; })()""")
+            confere('abrir um projeto tira o "Lendo a imagem…" de uma imagem cancelada', corrida2 is False)
+            confere('nenhum erro na página', not errosR, '; '.join(errosR)[:150])
+            ctxR.close()
+
         with secao('Rótulos e nomes'):
             tela(pg, 'ajustar'); pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
             sem_nome = pg.evaluate("""[...document.querySelectorAll('input:not([type=file]),select')].filter(e=>e.offsetParent && !(e.labels&&e.labels.length) && !e.getAttribute('aria-label') && !e.getAttribute('aria-labelledby')).map(e=>e.id)""")

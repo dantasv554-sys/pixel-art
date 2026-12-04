@@ -773,7 +773,7 @@ function fromSource(img, w, h, name, job){
   // SVG fica de fora: o tamanho que ele declara não custa memória (é desenhado já no tamanho reduzido)
   const vetor = /\.svgz?$/i.test(name||'') || (img && typeof img.src==='string' && img.src.startsWith('data:image/svg'));
   if(w*h>HARD_PX && !vetor){ hideLoading(); const m=tooBigMsg({w,h}); PICK.t=m; if(job) toast('⚠️ '+m); return; }
-  let ok=false;
+  let ok=false, rbAntes=RB.snap;
   try{
     let W=w, H=h; if(w*h>MAX_PX){ const k=Math.sqrt(MAX_PX/(w*h)); W=Math.max(1,Math.floor(w*k)); H=Math.max(1,Math.floor(h*k)); }
     const c = document.createElement('canvas'); c.width = W; c.height = H;
@@ -781,7 +781,7 @@ function fromSource(img, w, h, name, job){
     const d = x.getImageData(0,0,W,H);
     const pv = previewOf(c,W,H); c.width=c.height=0; // a imagem inteira em canvas não fica guardada
     S.bgForce = null; $('mode').value='auto'; $('manP').checked=false;
-    RB.snap=null; S.edited=false;
+    rbAntes=RB.snap; RB.snap=null; // imagem nova: nada a desfazer (se ela falhar, volta como estava)
     S.raw = {w:W, h:H, data:d.data}; S.name = name; S.rawOrig=null; S.srcCanvas=pv; S.convCache=null; S.convRegion=null; S.projId=null; $('saveState').textContent='';
     if($('perspUndo')) $('perspUndo').hidden=true;
     $('srcname').textContent = name;
@@ -792,6 +792,7 @@ function fromSource(img, w, h, name, job){
   if(ok){ go('ajustar'); showUncNote(true); if(job) afterLoad(job); return; }
   const why = ERRO.t || tt('Não consegui ler essa imagem. Tente outra, ou um print com mais qualidade.');
   S.raw=prev.raw; S.name=prev.name; S.rawOrig=prev.rawOrig; S.srcCanvas=prev.srcCanvas; S.convCache=prev.convCache; S.convRegion=prev.convRegion; S.projId=prev.projId; S.bgForce=prev.bgForce; $('mode').value=prev.mode; $('manP').checked=prev.manP; $('srcname').textContent=prev.label;
+  RB.snap=rbAntes; // (S.edited volta junto com o resto do estado, pelo build que falhou)
   PICK.t=why;
   if(job){ ERRO.t=''; toast('⚠️ '+tt('"{nome}" não abriu, então nada mudou aqui.', {nome:name})+' '+why); }
 }
@@ -1524,29 +1525,37 @@ function showDet(){ if(!S.how) return; const [k,v]=S.how, p=v.p!=null ? {p:nf(v.
 // Refazer o gráfico da mesma imagem (outro ajuste, outro material) começa do zero: edições à mão e a etapa se perdem.
 // Quando havia trabalho, o estado de antes fica guardado e o aviso oferece Desfazer (vale 20 s; uma sequência de
 // ajustes seguidos conta como uma só mudança).
-const RB={snap:null, ui:null, t:0};
+const RB={snap:null, ui:null, t:0, gen:0, aviso:false};
 function marcaBase(){ S._baseSet=readSettings(); S._baseCrk=CRK; S._baseMat=$('matSize').value; }
-function desfazRefeito(){ const r=RB.snap; if(!r) return; RB.snap=null; clearTimeout(RB.t);
+// trabalho novo depois de refazer (editar, andar de etapa): o Desfazer de antes deixa de valer, e o aviso sai
+function largaRefeito(){ RB.snap=null; clearTimeout(RB.t); RB.gen++; if(RB.aviso){ RB.aviso=false; hideToast(); } }
+function desfazRefeito(r, ui, gen){ if(!r || gen!==RB.gen) return; RB.snap=null; RB.aviso=false; clearTimeout(RB.t); RB.gen++;
+  const trocouImg = r.raw!==S.raw;
   for(const k of Object.keys(S)) if(!(k in r)) delete S[k];
-  Object.assign(S,r); RB.ui.forEach(([el,prop,v])=>{ if(prop==='display') el.style.display=v; else el[prop]=v; });
+  Object.assign(S,r); ui.forEach(([el,prop,v])=>{ if(prop==='display') el.style.display=v; else el[prop]=v; });
+  if(trocouImg){ makeSrcCanvas(); S.srcDirty=true; } $('perspUndo').hidden=!S.rawOrig;
   if(r._baseCrk && r._baseCrk!==CRK){ store('molde-craft',r._baseCrk); applyCraft(r._baseCrk); }
   if(r._baseSet) writeSettings(r._baseSet); if(r._baseMat!=null) $('matSize').value=r._baseMat;
   S.segCache=new Map(); recount(); renderAll(); updReview(); if(S.edit&&S.edit.on) editPalette(); queueSave();
   toast(tt('Pronto: o gráfico voltou como estava, com as edições e a etapa.')); }
-function build(fresh){
-  const snap={...S}, ui=UI_SNAP.map(([id,prop])=>{ const el=$(id); return [el,prop, prop==='display'?el.style.display:el[prop]]; });
-  const arrisca = !!(S.cells && S.raw && S._builtFrom===S.raw && (S.edited || S.step>0));
+function build(fresh, antes){
+  // antes: o estado de antes de trocar a imagem (Endireitar, Foto original); sem ele, o de agora
+  const snap=antes||{...S}, ui=UI_SNAP.map(([id,prop])=>{ const el=$(id); return [el,prop, prop==='display'?el.style.display:el[prop]]; });
+  const arrisca = !!(snap.cells && snap.raw && (antes || S._builtFrom===S.raw) && (snap.edited || snap.step>0));
   let ok=false;
   try{ ok = buildInner(fresh)!==false; }
   catch(e){ console.error(e); ERRO.t=tt('Algo deu errado ao ler essa imagem. Tente outra, ou troque o tipo em "Leitura da imagem".'); ok=false; }
   if(!ok){
     for(const k of Object.keys(S)) if(!(k in snap)) delete S[k];
     Object.assign(S,snap); ui.forEach(([el,prop,v])=>{ if(prop==='display') el.style.display=v; else el[prop]=v; });
+    if(antes){ makeSrcCanvas(); S.srcDirty=true; $('perspUndo').hidden=!S.rawOrig; }
     if(S.cells && S.colors.length){ try{ renderAll(); updReview(); }catch(e){ /* a leitura já falhou e o estado anterior foi devolvido; o aviso de erro já está na tela */ } }
   } else {
     if(arrisca && !RB.snap){ RB.snap=snap; RB.ui=ui; }
-    if(RB.snap){ clearTimeout(RB.t); RB.t=setTimeout(()=>{ RB.snap=null; }, 20000);
-      toast(tt('O gráfico foi refeito do zero: as casas que você editou e a etapa da montagem ficaram pra trás.'), tt('Desfazer'), desfazRefeito, 20000); }
+    if(RB.snap){ clearTimeout(RB.t); RB.t=setTimeout(()=>{ RB.snap=null; }, 20000); // depois disso, um ajuste novo é outra mudança
+      const r=RB.snap, ui0=RB.ui, g=RB.gen;
+      toast(tt('O gráfico foi refeito do zero: as casas que você editou e a etapa da montagem ficaram pra trás.'), tt('Desfazer'), ()=>desfazRefeito(r, ui0, g), 20000);
+      RB.aviso=true; }
     S.edited=false; marcaBase();
   }
   return ok;
@@ -1974,7 +1983,7 @@ function showSeg(){
 function stateOf(ci){
   // 'show' | 'cur' | 'pend'
   if(S.hidden.has(ci)) return 'pend';
-  if(S.step===0) return 'show';
+  if(S.step===0 || scr()!=='montar') return 'show'; // fora da montagem, o gráfico aparece inteiro
   const pos=S.order.indexOf(ci), cur=S.step-1;
   if(pos===cur) return 'cur';
   if(pos<cur) return $('onlyCur').checked ? 'pend' : 'show';
@@ -1995,7 +2004,7 @@ function draw(baseOnly){
   x.fillStyle=css('--panel'); x.fillRect(0,0,Wd,Hd);
   const empty=css('--empty'), pend=css('--pending'), pdot=css('--pending-dot');
   const states=S.colors.map((c,i)=>stateOf(i));
-  const curCi = runOn() ? S.order[S.step-1] : -1, RN = curCi>=0 ? runsOf(curCi) : null;
+  const curCi = scr()==='montar' && runOn() ? S.order[S.step-1] : -1, RN = curCi>=0 ? runsOf(curCi) : null;
   for(let r=0;r<S.R;r++)for(let c=0;c<S.C;c++){
     const sc = mir ? S.C-1-c : c;
     const v=S.cells[r][sc], X=M+c*cs, Y=M+r*cs;
@@ -2060,7 +2069,7 @@ function draw(baseOnly){
 function drawLight(){
   const cv=$('cv'), x=cv.getContext('2d');
   if(!S.cells) return;
-  const curCi = runOn() ? S.order[S.step-1] : -1, RN = curCi>=0 ? runsOf(curCi) : null;
+  const curCi = scr()==='montar' && runOn() ? S.order[S.step-1] : -1, RN = curCi>=0 ? runsOf(curCi) : null;
   let B=S._base;
   if(S._baseOk && B && S._geo && B.width===cv.width && B.height===cv.height){
     x.setTransform(1,0,0,1,0,0); x.globalAlpha=1; x.drawImage(B,0,0); x.setTransform(S._geo.dpr,0,0,S._geo.dpr,0,0);
@@ -2300,14 +2309,14 @@ function renderAll(){
 $('prev').onclick=()=>{
   hideDone();
   if(runOn() && S.seg>0){ S.seg--; renderAll(); return; }
-  if(S.step>0){ S.step--; S.segFor=S.step?S.order[S.step-1]:null; S.seg=0;
+  if(S.step>0){ largaRefeito(); S.step--; S.segFor=S.step?S.order[S.step-1]:null; S.seg=0;
     if(runOn()) S.seg=runsOf(S.order[S.step-1]).segs.length-1; // voltando de cor: cai no último trecho dela
     renderAll(); }
 };
 $('next').onclick=()=>{
   const was=atEnd();
   if(runOn() && S.seg<runsOf(S.order[S.step-1]).segs.length-1){ S.seg++; renderAll(); checkEnd(was); return; }
-  if(S.step<S.order.length){ S.step++; renderAll(); checkEnd(was); }
+  if(S.step<S.order.length){ largaRefeito(); S.step++; renderAll(); checkEnd(was); }
 };
 $('runMode').addEventListener('change',()=>{ store('molde-run',$('runMode').checked?'1':'0'); if(S.cells) renderAll(); });
 // ← e → trocam de etapa na tela Montar. Não quando: tem Alt/Ctrl/Cmd/Shift (Alt+← é "voltar" do navegador), o foco está
@@ -2686,7 +2695,7 @@ $('edNew').addEventListener('change',()=>{
   const oi=S.order.findIndex(i=>S.colors[i].outline); if(oi>=0) S.order.splice(oi,0,ci); else S.order.push(ci);
   S.edit.color=ci; S.edit.pick=false; renderAll(); editPalette();
 });
-function pushUndo(){ S.edited=true; S.undo.push({cells:S.cells.map(r=>r.slice()), conf:S.conf&&S.conf.map(r=>r.slice()), ncol:S.colors.length, order:S.order.slice()}); if(S.undo.length>60) S.undo.shift(); $('edUndo').disabled=false; }
+function pushUndo(){ largaRefeito(); S.edited=true; S.undo.push({cells:S.cells.map(r=>r.slice()), conf:S.conf&&S.conf.map(r=>r.slice()), ncol:S.colors.length, order:S.order.slice()}); if(S.undo.length>60) S.undo.shift(); $('edUndo').disabled=false; }
 function undo(){ const u=S.undo.pop(); if(!u) return; S.cells=u.cells; S.conf=u.conf; S.colors.length=u.ncol; S.order=u.order; recount(); updReview(); renderAll(); if(S.edit.on) editPalette(); $('edUndo').disabled=!S.undo.length; }
 $('edUndo').onclick=undo;
 document.addEventListener('keydown',e=>{ if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='z'&&e.target.tagName!=='INPUT'){ e.preventDefault(); undo(); } });
@@ -2739,9 +2748,9 @@ $('pRedo').onclick=()=>{ PP.pts=[]; drawPersp(); };
 $('pCancel').onclick=()=>{ $('persp').hidden=true; PP.img=null; };
 $('pGo').onclick=()=>{
   const out=straighten(PP.src, PP.pts, $('pLight').checked); if(!out){ $('pHint').textContent=tt('Esses 4 pontos não formam um quadro. Toque em "Marcar de novo" e marque os 4 cantos do gráfico.'); return; }
-  if(!S.rawOrig) S.rawOrig=S.raw; S.raw=out; makeSrcCanvas(); S.srcDirty=true; $('persp').hidden=true; PP.img=null; $('perspUndo').hidden=false; build(true);
+  const antes={...S}; if(!S.rawOrig) S.rawOrig=S.raw; S.raw=out; makeSrcCanvas(); S.srcDirty=true; $('persp').hidden=true; PP.img=null; $('perspUndo').hidden=false; build(true, antes);
 };
-$('perspUndo').onclick=()=>{ if(!S.rawOrig) return; S.raw=S.rawOrig; S.rawOrig=null; makeSrcCanvas(); S.srcDirty=true; $('perspUndo').hidden=true; build(true); };
+$('perspUndo').onclick=()=>{ if(!S.rawOrig) return; const antes={...S}; S.raw=S.rawOrig; S.rawOrig=null; makeSrcCanvas(); S.srcDirty=true; $('perspUndo').hidden=true; build(true, antes); };
 // a imagem fica guardada uma vez só (os pixels em S.raw). Pra mostrar (Comparar, Endireitar) basta uma cópia
 // reduzida de até 2 MP; a imagem inteira só é montada por um instante na hora de salvar.
 const PREVIEW_PX = 2e6;
@@ -2809,7 +2818,7 @@ function go(to){
   document.documentElement.dataset.scr=to;
   if(to!==from) navHist(to);
   if(to==='montar'){ if(S.edit && S.edit.on) setEdit(false); }
-  if(to!==from && to!=='escolher'){ S.step=0; S.seg=0; hideDone(); }
+  if(to!==from && to!=='escolher') hideDone(); // a etapa fica: voltar aos ajustes e retornar continua de onde parou
   if(to!=='montar') drawer(false);
   if(to!=='ajustar') $('uncNote').hidden=true;
   $('pickContinue').hidden = !S.cells;
@@ -3016,9 +3025,9 @@ async function _saveProject(){
 function imgFromBlob(blob){ return new Promise((res,rej)=>{ const u=URL.createObjectURL(blob), im=new Image();
   im.onload=()=>{ URL.revokeObjectURL(u); res(im); }; im.onerror=e=>{ URL.revokeObjectURL(u); rej(e); }; im.src=u; }); }
 async function openProject(id, to){
-  ++loadSeq; // uma imagem ainda chegando não passa por cima do projeto
-  const p=await DB.get(id); if(!p) return;
-  return openRecord(p, to);
+  const seq=++loadSeq; hideLoading(); // uma imagem ainda chegando não passa por cima do projeto
+  const p=await DB.get(id); if(!p || seq!==loadSeq) return;
+  return openRecord(p, to, seq);
 }
 // confere um projeto (do aparelho ou de um arquivo) antes de mexer em qualquer coisa na tela.
 // Devolve uma cópia limpa: números nos limites, cores válidas, ordem e etapa que fazem sentido.
@@ -3067,20 +3076,24 @@ function validateProject(q){
   return {ok:true,p};
 }
 // abre um projeto já conferido. Sem a imagem original, monta uma a partir do próprio gráfico.
-async function openRecord(p0, to){
+async function openRecord(p0, to, seq){
+  const vale=()=>seq==null || seq===loadSeq; // um pedido mais novo chegou no meio: este para
   const v=validateProject(p0); if(!v.ok){ const m=tt('Não consegui abrir esse projeto: {why}.', {why:tt(v.why)}); PICK.t=m; toast('⚠️ '+m); return false; }
   const p=v.p;
   if(typeof p.src==='string'){ try{ p.src=await (await fetch(p.src)).blob(); }catch(e){ p.src=null; } }
+  if(!vale()) return false;
   // a imagem guardada passa pela mesma regra de tamanho da imagem aberta. Grande demais (ou com defeito):
   // o projeto abre do mesmo jeito, com uma imagem feita a partir do próprio gráfico (só o "Comparar" fica sem a original).
   let c=document.createElement('canvas'), shrunk=false;
   try{
     // só abre a imagem se der pra saber o tamanho dela antes (pelo cabeçalho): formato desconhecido não é decodificado
     const d = p.src ? await imageDims(p.src) : null;
+    if(!vale()) return false;
     if(!p.src || !d || d.w*d.h>HARD_PX) throw new Error('sem imagem');
     let im, W, H, ow, oh;
     if(d && d.w*d.h>MAX_PX && window.createImageBitmap){ im=await createImageBitmap(p.src,{resizeWidth:Math.max(1,Math.floor(d.w*Math.sqrt(MAX_PX/(d.w*d.h)))), resizeQuality:'high'}); ow=d.w; oh=d.h; }
     else { im=await imgFromBlob(p.src); ow=im.naturalWidth||im.width; oh=im.naturalHeight||im.height; if(ow*oh>HARD_PX) throw new Error('grande'); }
+    if(!vale()) return false;
     W=im.naturalWidth||im.width; H=im.naturalHeight||im.height;
     if(W*H>MAX_PX){ const k=Math.sqrt(MAX_PX/(W*H)); W=Math.max(1,Math.floor(W*k)); H=Math.max(1,Math.floor(H*k)); }
     c.width=W; c.height=H; c.getContext('2d').drawImage(im,0,0,W,H); if(im.close) im.close();
@@ -3125,19 +3138,21 @@ async function exportProject(){
   toast(tt('📦 Projeto salvo em arquivo. Pra continuar em outro aparelho, abra esse arquivo lá, na tela inicial.'));
 }
 async function importProjectFile(f){
-  ++loadSeq;
+  const seq=++loadSeq; hideLoading();
   const fail=m=>{ PICK.t=m; toast('⚠️ '+m); };
   // o arquivo é conferido pelo tamanho antes de ser lido (um projeto normal tem de poucos KB a uns 20 MB)
   if(f.size>MAX_FILE) return fail(tt('"{nome}" é grande demais pra ser um projeto do PIXEL ART ({mb} MB).', {nome:f.name, mb:nf(Math.round(f.size/1048576))}));
   let j=null; try{ j=JSON.parse(await f.text()); }catch(e){ /* não é JSON: cai no aviso de arquivo inválido logo abaixo */ }
+  if(seq!==loadSeq) return;
   if(!j || j.app!=='PIXEL ART' || !j.projeto) return fail(tt('"{nome}" não é um projeto do PIXEL ART.', {nome:f.name}));
   if((j.formato|0)>FORMATO) return fail(tt('Esse projeto foi salvo por uma versão mais nova do PIXEL ART. Atualize o app pra abrir.'));
   const v=validateProject(j.projeto); if(!v.ok) return fail(tt('Não consegui abrir esse projeto: {why}.', {why:tt(v.why)}));
   const p=v.p; p.id='p'+Date.now().toString(36); p.updated=Date.now();
   p.thumb=thumbFrom(p.R,p.C,(r,k)=>p.cells[r*p.C+k],p.colors); // a miniatura que veio no arquivo não é usada: é refeita pela grade
   if(typeof p.src==='string'){ try{ p.src=await (await fetch(p.src)).blob(); }catch(e){ p.src=null; } }
+  if(seq!==loadSeq) return;
   const saved=await DB.put(p);
-  if(!(await openRecord(p))) return;
+  if(!(await openRecord(p, undefined, seq))) return;
   if(!saved){ S.projId=null; $('saveState').textContent=tt('⚠️ Projeto aberto, mas não deu pra guardar neste aparelho.'); }
   toast(tt(saved ? '📦 Projeto aberto e guardado em Meus projetos.' : '📦 Projeto aberto (não deu pra guardar neste aparelho).'));
 }
@@ -3177,6 +3192,7 @@ let nextLoad=null, npFile=null, toastT=0;
 function hasWork(){ return !!S.cells && scr()!=='escolher'; }
 let toastMs=6000, toastHold=false, toastSayT=0;
 function toast(msg, btn, fn, ms){
+  RB.aviso=false;
   clearTimeout(toastT); $('toastT').textContent=msg;
   const b=$('toastB'); b.hidden=!btn; if(btn){ b.textContent=btn; b.onclick=()=>{ hideToast(); fn(); }; }
   $('toast').hidden=false; toastMs=ms||(btn?12000:6000); toastArm();
