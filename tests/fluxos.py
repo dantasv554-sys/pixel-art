@@ -349,6 +349,14 @@ def main():
             vt = pA.evaluate("['cvW','cvK','tol','zoom','manPv','cmpPos'].map(id=>$(id).getAttribute('aria-valuetext'))")
             confere('os controles deslizantes dizem o valor com a unidade (aria-valuetext), e o número visível fica fora da leitura',
                     vt[0].endswith('de largura') and vt[1].endswith('cores') and all(vt) and pA.evaluate("[...document.querySelectorAll('.val')].every(v=>v.getAttribute('aria-hidden')==='true')"), str(vt))
+            escalas = pA.evaluate("[$('tol').getAttribute('aria-valuetext'), $('cvClean').getAttribute('aria-valuetext')]")
+            confere('controles sem unidade dizem a escala ("12, de 8 a 80", "nível 3 de 8")', escalas == ['12, de 8 a 80', 'nível 3 de 8'], str(escalas))
+            # o gráfico em texto já no Ajustar (é onde se confere a leitura)
+            pA.focus('#cv'); pA.keyboard.press('Tab'); aj = focado(pA); pA.keyboard.press('Enter'); pA.wait_for_timeout(200)
+            confere('no Ajustar também: depois do gráfico, o botão "Ver o gráfico em texto" abre o texto logo embaixo do gráfico',
+                    aj == 'cvTxt' and focado(pA) == 'rowsView' and pA.evaluate("$('rowsView').parentElement.id==='rightCol' && $('rowsView').textContent.includes('Linha 1:')"), f'{aj} -> {focado(pA)}')
+            pA.evaluate("$('tol').value=30; $('tol').dispatchEvent(new Event('input',{bubbles:true}))"); pA.wait_for_timeout(600)
+            pA.evaluate("$('seeRows').click()")
             pA.evaluate("$('cvW').value=60; $('cvW').dispatchEvent(new Event('input',{bubbles:true}))")
             confere('e acompanham quando o valor muda', pA.evaluate("$('cvW').getAttribute('aria-valuetext')").startswith('60 '), pA.evaluate("$('cvW').getAttribute('aria-valuetext')"))
             confere('erros são anunciados na hora (role=alert)', pA.evaluate("[$('err').getAttribute('role'), $('pickErr').getAttribute('role')]") == ['alert', 'alert'])
@@ -370,6 +378,7 @@ def main():
             livre = pA.evaluate('S.step')
             confere('← e → trocam de etapa só fora de campos, sem Alt/Ctrl/Shift e sem janela aberta',
                     [na_lista, com_alt, com_janela, livre] == [1, 1, [1, True], 2], str([na_lista, com_alt, com_janela, livre]))
+            pA.evaluate("if(!$('rowsView').hidden) $('seeRows').click()")
             pA.focus('#cv'); pA.keyboard.press('Tab')
             txt = pA.evaluate("[document.activeElement.id, getComputedStyle(document.activeElement).width]")
             pA.keyboard.press('Enter'); pA.wait_for_timeout(300)
@@ -488,6 +497,136 @@ def main():
             aberta = pB.evaluate("[$('mMenu').getAttribute('aria-expanded'), $('mLab').getAttribute('aria-expanded')]")
             confere('no celular, o ☰ diz se a gaveta está aberta; a barra de baixo é um grupo', fechada == ['false', 'false', 'group'] and aberta == ['true', 'true'], f'{fechada} {aberta}')
             ctxB.close()
+
+        with secao('Segunda auditoria: perda de trabalho e casos de borda'):
+            ctxW, pW, errosW = nova_pagina(nav)
+            pW.evaluate("store('molde-craft','contas'); applyCraft('contas')")
+            pW.locator('.excard').nth(0).click(); navegador.esperar(pW, "scr()==='ajustar'")
+            # sem trabalho feito: trocar o material não oferece desfazer
+            pW.evaluate("hideToast(); chooseCraft('pontocruz')"); pW.wait_for_timeout(400)
+            confere('sem nada editado, trocar o material não mostra aviso de perda', pW.evaluate("$('toast').hidden || $('toastB').hidden"))
+            pW.evaluate("chooseCraft('contas')"); pW.wait_for_timeout(400)
+            # com edição e etapa: refaz, avisa e o Desfazer devolve tudo
+            pW.evaluate("go('montar'); pushUndo(); S.cells[5][5]=(S.cells[5][5]+1)%S.colors.length; recount(); S.step=3; renderAll()")
+            antes = pW.evaluate("[S.cells[5][5], S.step, CRK]")
+            pW.evaluate("chooseCraft('pontocruz')"); pW.wait_for_timeout(400)
+            aviso = pW.evaluate("[$('toast').hidden, $('toastB').textContent, S.cells[5][5], S.step]")
+            pW.click('#toastB'); pW.wait_for_timeout(300)
+            depois = pW.evaluate("[S.cells[5][5], S.step, CRK, $('craftBtn').textContent.includes('Beads')]")
+            confere('trocar o material com edições e etapa avisa e o Desfazer devolve as edições, a etapa e o material',
+                    not aviso[0] and aviso[1] == 'Desfazer' and depois[:3] == antes and depois[3], f'{antes} {aviso} {depois}')
+            # nos ajustes: editar e depois mexer num controle
+            tela(pW, 'ajustar'); pW.evaluate("hideToast(); pushUndo(); S.cells[6][6]=(S.cells[6][6]+1)%S.colors.length; recount(); renderAll()")
+            ed = pW.evaluate("[S.cells[6][6], $('tol').value]")
+            pW.evaluate("$('tol').value=40; $('tol').dispatchEvent(new Event('input',{bubbles:true})); $('tol').dispatchEvent(new Event('change',{bubbles:true}))"); pW.wait_for_timeout(500)
+            pW.click('#toastB'); pW.wait_for_timeout(300)
+            confere('mexer num ajuste depois de editar também oferece Desfazer, que volta a edição e o valor do ajuste',
+                    pW.evaluate("[S.cells[6][6], $('tol').value]") == ed, str(ed))
+            confere('as edições ficam marcadas no projeto (o aviso vale também depois de recarregar)', pW.evaluate("(()=>{ const p={}; fillRecord(p); return p.edited; })()") is True)
+            # banco: projeto apagado em outra aba
+            pW.evaluate("saveProject()"); pW.wait_for_timeout(600)
+            volta = pW.evaluate("""(async()=>{ const id=S.projId; await DB.run('readwrite',st=>st.delete(id)); const vazio=await DB.get(id);
+                const ok=await saveProject(); const p=await DB.get(id); return [vazio, ok, !!p && p.id===id]; })()""")
+            confere('projeto apagado em outra aba: o banco responde "não existe" e o próximo salvamento recria o projeto', volta == [None, True, True], str(volta))
+            # material que não é nosso
+            mat = pW.evaluate("""[validateProject(Object.assign(JSON.parse(JSON.stringify((()=>{ const p={id:'p1',name:'x',created:1}; fillRecord(p); return p; })())), {craft:'toString'})).p?.craft,
+                (()=>{ const k=CRK; applyCraft('constructor'); const r=CRK; applyCraft(k); return r; })()]""")
+            confere('"toString" ou "constructor" como material viram o material padrão', mat == ['quad', 'quad'], str(mat))
+            # espaço cheio: fechar a aba pergunta
+            fecha = pW.evaluate("""(async()=>{ const put=DB.put; DB.put=async()=>null; await saveProject(); DB.put=put;
+                const e=new Event('beforeunload',{cancelable:true}); dispatchEvent(e); const r=e.defaultPrevented; await saveProject(); return r; })()""")
+            confere('com o último salvamento recusado (sem espaço), fechar a aba pede confirmação', fecha is True)
+            # foco visível no "Cor nova"
+            pW.evaluate("setEdit(true)"); pW.wait_for_timeout(200); pW.focus('#edNew')
+            contorno = pW.evaluate("getComputedStyle($('edNew').closest('label')).outlineStyle")
+            pW.evaluate("setEdit(false)")
+            confere('o "Cor nova" mostra o contorno de foco no botão (o seletor de cor em si é invisível)', contorno == 'solid', contorno)
+            # arquivo solto com uma janela aberta
+            nome = pW.evaluate("S.name")
+            pW.evaluate("openPersp()"); pW.wait_for_timeout(300)
+            pW.evaluate("""(()=>{ const c=document.createElement('canvas'); c.width=c.height=8; const u=c.toDataURL('image/png'), b=atob(u.split(',')[1]), a=new Uint8Array(b.length);
+                for(let i=0;i<b.length;i++) a[i]=b.charCodeAt(i); const dt=new DataTransfer(); dt.items.add(new File([a],'solto.png',{type:'image/png'}));
+                document.body.dispatchEvent(new DragEvent('drop',{dataTransfer:dt,bubbles:true,cancelable:true})); })()""")
+            pW.wait_for_timeout(800)
+            solto = pW.evaluate("[S.name, $('newPick').hidden, !$('persp').hidden]")
+            pW.evaluate("$('pCancel').click()")
+            confere('imagem solta na página com "Endireitar foto" aberto é ignorada', solto == [nome, True, True], str(solto))
+            # duas leituras: vale a última pedida
+            pW.evaluate("""(async()=>{ const im=new Image(); im.src=EXAMPLES['Morango']; await im.decode(); const c=document.createElement('canvas'); c.width=c.height=2400;
+                const x=c.getContext('2d'); x.imageSmoothingEnabled=false; x.drawImage(im,0,0,2400,2400); const b=await new Promise(r=>c.toBlob(r,'image/png'));
+                hasWork=()=>false; loadFile(new File([b],'grande.png',{type:'image/png'})); readImage(EXAMPLES['Cacto'], 'Exemplo: Cacto'); })()""")
+            navegador.esperar(pW, "!S.loadingToast", 30000); pW.wait_for_timeout(4000)
+            confere('abrindo duas imagens seguidas, fica a última pedida (a mais lenta não passa por cima)', pW.evaluate("S.name") == 'Exemplo: Cacto', pW.evaluate("S.name"))
+            confere('nenhum erro na página', not errosW, '; '.join(errosW)[:150])
+            ctxW.close()
+            codigo = (PASTA_APP / 'index.html').read_text(encoding='utf-8')
+            confere('sem CSS morto do tema escolhido à mão nem de classes que ninguém usa', 'data-theme' not in codigo and '.deskonly' not in codigo and '.review' not in codigo)
+
+        with secao('Reauditoria: progresso e Desfazer em cada caminho'):
+            ctxR, pR, errosR = nova_pagina(nav)
+            pR.evaluate("store('molde-craft','contas'); applyCraft('contas')")
+            pR.locator('.excard').nth(0).click(); navegador.esperar(pR, "scr()==='ajustar'")
+            # 1. voltar aos ajustes e retornar não zera a etapa
+            pR.click('#goMontar'); pR.wait_for_timeout(400); pR.click('#next'); pR.click('#next'); pR.click('#next'); pR.wait_for_timeout(200)
+            tela(pR, 'ajustar')
+            nos_ajustes = pR.evaluate("[S.step, S.order.every(ci=>stateOf(ci)==='show')]")
+            tela(pR, 'montar'); pR.evaluate("saveProject()"); pR.wait_for_timeout(500)
+            gravado = pR.evaluate("(async()=>(await DB.get(S.projId)).step)()")
+            confere('voltar aos ajustes e retornar mantém a etapa (e nos ajustes o gráfico aparece inteiro)',
+                    nos_ajustes == [3, True] and pR.evaluate('S.step') == 3 and gravado == 3, f'{nos_ajustes} {gravado}')
+            # 5. andar de etapa depois de refazer: o Desfazer deixa de valer e o aviso sai
+            pR.evaluate("chooseCraft('pontocruz')"); pR.wait_for_timeout(400)
+            oferta = pR.evaluate("!$('toast').hidden && $('toastB').textContent")
+            pR.click('#next'); pR.wait_for_timeout(200)
+            confere('andar de etapa depois de refazer tira o Desfazer (ele apagaria o trabalho novo)', oferta == 'Desfazer' and pR.evaluate("$('toast').hidden"), str(oferta))
+            pR.evaluate("chooseCraft('contas')"); pR.wait_for_timeout(300)
+            # 4. com o mouse em cima o aviso fica, e o Desfazer continua funcionando depois dos 20 s da cópia
+            tela(pR, 'ajustar'); pR.evaluate("hideToast(); pushUndo(); S.cells[4][4]=(S.cells[4][4]+1)%S.colors.length; recount(); renderAll()")
+            ed = pR.evaluate("S.cells[4][4]")
+            pR.evaluate("$('tol').value=40; $('tol').dispatchEvent(new Event('change',{bubbles:true}))"); pR.wait_for_timeout(400)
+            pR.evaluate("RB.snap=null") # o mesmo que os 20 s passarem
+            pR.click('#toastB'); pR.wait_for_timeout(300)
+            confere('o Desfazer funciona enquanto estiver na tela, mesmo depois que a cópia geral expirou', pR.evaluate("S.cells[4][4]") == ed, str(ed))
+            # 3. imagem que falha não desliga a proteção
+            pR.evaluate("hideToast(); pushUndo(); S.cells[3][3]=(S.cells[3][3]+1)%S.colors.length; recount(); renderAll()")
+            # (a leitura é forçada a recusar, como faz com uma imagem que não dá gráfico)
+            pR.evaluate("""(()=>{ const c=document.createElement('canvas'); c.width=c.height=40; const bi=buildInner; buildInner=()=>false;
+                try{ fromSource(c, 40, 40, 'recusada.png'); } finally{ buildInner=bi; } })()""")
+            pR.wait_for_timeout(300)
+            falhou = pR.evaluate("[S.name.startsWith('Exemplo'), S.edited]")
+            pR.evaluate("$('tol').value=20; $('tol').dispatchEvent(new Event('change',{bubbles:true}))"); pR.wait_for_timeout(400)
+            confere('depois de uma imagem que não abriu, as edições continuam protegidas pelo Desfazer',
+                    falhou == [True, True] and pR.evaluate("!$('toast').hidden && $('toastB').textContent") == 'Desfazer', str(falhou))
+            pR.click('#toastB'); pR.wait_for_timeout(300)
+            # 2. Endireitar e Foto original oferecem Desfazer
+            pR.evaluate("""(async()=>{ const im=new Image(); im.src=EXAMPLES['Morango']; await im.decode(); const c=document.createElement('canvas'); c.width=c.height=320;
+                const x=c.getContext('2d'); x.imageSmoothingEnabled=false; x.drawImage(im,0,0,320,320); fromSource(c,320,320,'grande.png'); })()""")
+            navegador.esperar(pR, "S.name==='grande.png'")
+            pR.evaluate("hideToast(); pushUndo(); S.cells[5][5]=(S.cells[5][5]+1)%S.colors.length; recount(); renderAll()"); ed2 = pR.evaluate("S.cells[5][5]")
+            pR.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)"); pR.click('#perspBtn'); pR.wait_for_timeout(300)
+            pR.evaluate('PP.pts=[[4,4],[316,4],[316,316],[4,316]]; drawPersp()'); pR.click('#pGo'); pR.wait_for_timeout(800)
+            endireitou = pR.evaluate("[!!S.rawOrig, !$('toast').hidden && $('toastB').textContent]")
+            pR.click('#toastB'); pR.wait_for_timeout(300)
+            voltou = pR.evaluate("[S.cells[5][5], !!S.rawOrig, $('perspUndo').hidden]")
+            confere('"Endireitar" com edições oferece Desfazer, que volta as edições e a imagem de antes',
+                    endireitou == [True, 'Desfazer'] and voltou == [ed2, False, True], f'{endireitou} {voltou}')
+            pR.click('#perspBtn'); pR.wait_for_timeout(300); pR.evaluate('PP.pts=[[4,4],[316,4],[316,316],[4,316]]; drawPersp()'); pR.click('#pGo'); pR.wait_for_timeout(800)
+            pR.evaluate("hideToast(); pushUndo(); S.cells[6][6]=(S.cells[6][6]+1)%S.colors.length; recount(); renderAll()"); ed3 = pR.evaluate("S.cells[6][6]")
+            pR.click('#perspUndo'); pR.wait_for_timeout(800)
+            oferta2 = pR.evaluate("!$('toast').hidden && $('toastB').textContent"); pR.click('#toastB'); pR.wait_for_timeout(300)
+            confere('"Foto original" com edições também oferece Desfazer, e o botão volta a aparecer',
+                    oferta2 == 'Desfazer' and pR.evaluate("[S.cells[6][6], !!S.rawOrig, $('perspUndo').hidden, S.srcDirty]") == [ed3, True, False, True], str(oferta2))
+            # 6. projeto pedido e depois uma imagem: vale a imagem, e o "Lendo a imagem…" não fica preso
+            pR.evaluate("saveProject()"); pR.wait_for_timeout(500)
+            corrida = pR.evaluate("""(async()=>{ const id=S.projId; const get=DB.get.bind(DB); DB.get=async k=>{ await new Promise(r=>setTimeout(r,600)); return get(k); };
+                const pr=openProject(id,'montar'); readImage(EXAMPLES['Cacto'], 'Exemplo: Cacto'); await pr; DB.get=get; await new Promise(r=>setTimeout(r,800));
+                return [S.name, !!S.loadingToast]; })()""")
+            confere('um projeto lento não passa por cima de uma imagem pedida depois', corrida == ['Exemplo: Cacto', False], str(corrida))
+            corrida2 = pR.evaluate("""(async()=>{ showLoading(); const f=new File([JSON.stringify({app:'x'})],'p.pixelart.json',{type:'application/json'}); await importProjectFile(f);
+                return !!S.loadingToast; })()""")
+            confere('abrir um projeto tira o "Lendo a imagem…" de uma imagem cancelada', corrida2 is False)
+            confere('nenhum erro na página', not errosR, '; '.join(errosR)[:150])
+            ctxR.close()
 
         with secao('Rótulos e nomes'):
             tela(pg, 'ajustar'); pg.evaluate("document.querySelectorAll('details.grp').forEach(d=>d.open=true)")
@@ -833,6 +972,31 @@ def main():
             site = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(SiteDeTeste, directory=str(PASTA_APP)))
             threading.Thread(target=site.serve_forever, daemon=True).start()
             base = f'http://127.0.0.1:{site.server_address[1]}'
+            if navegador.NAVEGADOR == 'chromium':
+                # servidor à parte, simples (não mexe nas contagens do site de teste)
+                class Quieto(http.server.SimpleHTTPRequestHandler):
+                    def log_message(self, *a): pass
+                lento = http.server.ThreadingHTTPServer(('127.0.0.1', 0), functools.partial(Quieto, directory=str(PASTA_APP)))
+                threading.Thread(target=lento.serve_forever, daemon=True).start()
+                # conexão lenta (~60 KB/s: a página leva uns 5 s pra chegar): o aviso de falha nunca pode aparecer
+                falsos = []
+                for loc in ('pt-BR', 'en-US'):
+                    ctxL = nav.new_context(locale=loc, service_workers='block'); pL = ctxL.new_page()
+                    cdpL = ctxL.new_cdp_session(pL); cdpL.send('Network.enable')
+                    cdpL.send('Network.emulateNetworkConditions', {'offline': False, 'latency': 150, 'downloadThroughput': 60000, 'uploadThroughput': 60000})
+                    pL.goto(f'http://127.0.0.1:{lento.server_address[1]}/', wait_until='commit'); t0 = time.time(); comecou = None
+                    while time.time() - t0 < 30:
+                        try:
+                            e = pL.evaluate("(()=>{ const a=document.getElementById('semApp'); return [!!a && getComputedStyle(a).visibility==='visible', typeof S==='object' && !a]; })()")
+                        except Exception: e = [False, False]
+                        if e[0]: falsos.append(f'{loc} aos {time.time() - t0:.1f} s'); break
+                        if e[1]: comecou = time.time() - t0; break
+                        time.sleep(0.15)
+                    if comecou is None and not falsos: falsos.append(f'{loc}: não começou em 30 s')
+                    elif comecou is not None and comecou < 2.5: falsos.append(f'{loc}: começou em {comecou:.1f} s, a conexão lenta não pegou')
+                    ctxL.close()
+                lento.shutdown()
+                confere('com conexão lenta, o aviso "não conseguiu começar" nunca aparece enquanto o app ainda está chegando', not falsos, '; '.join(falsos))
             ctx3 = nav.new_context(locale='pt-BR'); ctx3.add_init_script(VIGIA_CSP); p3 = ctx3.new_page(); erros3 = []
             p3.on('pageerror', lambda e: erros3.append(str(e)[:200]))
             try:
@@ -895,6 +1059,11 @@ def main():
             confere('e a página parada embaixo dele some (só o aviso fica), enquanto no app que começou nada some',
                     p6.evaluate("getComputedStyle(document.querySelector('main')).visibility") == 'hidden' and pg.evaluate("getComputedStyle(document.querySelector('main')).visibility") == 'visible')
             ctx6.close()
+            ctxN = nav.new_context(locale='pt-BR', java_script_enabled=False); pN = ctxN.new_page(); pN.goto(APP); pN.wait_for_timeout(3000)
+            confere('sem JavaScript, o aviso aparece (pelo relógio, já que nada vai começar)',
+                    pN.evaluate("getComputedStyle(document.getElementById('semApp')).visibility") == 'visible' if False else
+                    pN.locator('#semApp').is_visible())
+            ctxN.close()
             ctx7 = nav.new_context(locale='en-US'); p7 = ctx7.new_page(); p7.goto((quebrado / 'index.html').as_uri()); p7.wait_for_timeout(3200)
             confere('com o navegador em inglês também (a página escondida pra trocar o idioma não esconde o aviso)',
                     p7.evaluate("(()=>{ const a=document.getElementById('semApp'); return !!a && getComputedStyle(a).visibility==='visible' && getComputedStyle(document.querySelector('main')).visibility==='hidden'; })()"))
